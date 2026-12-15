@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Handshake response replay (the relay's -handshake-replay, off by default; Solomon connect session, the 5.4 s cold
+// Handshake response replay (the relay's -handshake-replay, built in and on by default; Solomon connect session, the 5.4 s cold
 // connect at 3 % loss). A WireGuard handshake response travels to the client as one QUIC DATAGRAM, which a lossy path
 // may drop. The client's initiation guard (wg/initiation_guard.go) then resends the same initiation bytes after
 // max(250 ms, 3·SRTT), but the WireGuard server drops a byte-identical initiation as a replay (its TAI64N timestamp

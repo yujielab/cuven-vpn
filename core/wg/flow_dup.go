@@ -347,6 +347,9 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 		if !eligible(ac) {
 			return 0, false
 		}
+		if h3, ok := ac.conn.(*https3Carrier); ok && h3.gateState.On() {
+			return 0, false // rcg (gated.go): the stream delivers the original, a copy would be spent bytes
+		}
 		if hook := dupSendHook.Load(); hook != nil {
 			(*hook)(message, ac)
 		}

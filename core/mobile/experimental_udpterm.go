@@ -51,8 +51,10 @@ func init() {
 		Excludes: []string{experimentHighSecurity, experimentNeedsSmart},
 		Locked:   "高安全模式和智能模式下不可用",
 		RelayBit: int(cuventransport.NegUtm),
-		// Off by default (实验性). Never a 对比测试 arm: it lets the relay see each UDP flow's destination and datagrams,
-		// so only the user's own switch turns it on, as for TCP 加速.
+		// Built in for 标准 (lead, SGT 12/9), as TCP 加速: on by default where its exclusions allow (never 高安全 or
+		// 智能, which are relay-blind), with its loss repair (wg asks NEG ufec with utm). Never a 对比测试 arm: it lets
+		// the relay see each UDP flow's destination and datagrams.
+		DefaultOn:  true,
 		Comparable: false,
 		order:      97,
 		apply:      &setUDPTermination,

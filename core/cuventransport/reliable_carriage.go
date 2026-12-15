@@ -8,22 +8,18 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
-// R18 robustness, a PROPOSAL behind a switch (default off): reliable carriage ("稳固承载") on the HTTPS/3 carrier.
-//
-// 高安全模式 keeps every inner packet inside WireGuard, so the relay never terminates TCP (no trm). On a lossy path
-// every carrier loss is then an inner TCP loss and the inner TCP collapses (final matrix, 3 % loss: 0.68 Mbit/s
-// against Hysteria 2's 18.5). Reliable carriage sends the session's envelopes as DATAGRAM capsules on the CONNECT-UDP
-// request stream (RFC 9297 §3.5: the fallback every Solomon client and relay already implements) instead of QUIC
-// DATAGRAM frames, under a loss-tolerant outer controller. QUIC then recovers carrier loss itself; the inner TCP
-// sees delay, never loss, and the relay still sees only WireGuard ciphertext. No wire format changes: an old peer
-// reads capsules today.
-//
-// The cost is head-of-line blocking on the one stream (a lost packet delays what follows it by about one RTT), so it
-// is meant for paths with measured loss; see docs/research/R18-robustness.md for the measurements and the tells.
+// 高安全's reliable download (NegRC, docs/research/solomon-loss2.md §1). The relay sends downstream
+// WireGuard ciphertext as DATAGRAM capsules on the CONNECT-UDP request stream (RFC 9297 §3.5). QUIC recovers
+// carrier loss, so inner TCP sees fewer losses. A missing packet holds up everything behind it on the stream,
+// including real-time UDP. Uploads keep their normal DATAGRAM path unless the lab requests otherwise.
 
 // reliableAll is the lab switch of the relay (cuven-wg-relay -reliable-carriage=all): every HTTPS/3 session's
 // downlink goes as capsules, asked for or not. Never set in production; the negotiated form is NegRC.
@@ -102,14 +98,20 @@ func SendReliable(stream ReliableStream, envelope []byte, backlog func() int, do
 var _ ReliableStream = (*http3.Stream)(nil)
 
 // applyReliableDownlink gives a session granted rc, and no downlink controller of its own (tcc, bb3, bb1) and no
-// trm (which installs the same controller), TCP-TERM's loss-tolerant downlink controller (trmController: -trm-cc). A
+// trm (which installs its own), plain BBRv1 (reliableController), never the loss-compensating -trm-cc losstol. A
 // reliable stream under NewReno would only move the collapse from the inner TCP to the outer window. A failed
 // switch leaves the connection's controller as it was.
 func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
+	if reliableKeepController.Load() {
+		return false
+	}
 	if !(granted.bits.Has(NegRC) || granted.bits.Has(NegOrd)) || granted.bits&downlinkCC != 0 || conn == nil || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
 		return false
 	}
-	controller, counter := trmController(conn)
+	// Plain BBRv1, whatever -trm-cc says (lead, SGT 12/9; docs/research/solomon-loss2.md §1): rc is what 高安全
+	// asks for, and its download must answer loss as a BBR server does, never with loss compensation (losstol). Its
+	// FOCI ratio is then a BBR server's, inside DESIGN19's baseline population.
+	controller, counter := reliableController()
 	ok := func() (ok bool) {
 		defer func() {
 			if recover() != nil {
@@ -122,6 +124,19 @@ func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
 		h.counters.add(counter)
 	}
 	return ok
+}
+
+// reliableKeepController is a lab arm (solomon-loss2): an rc session keeps the connection's controller (NewReno
+// unless the relay runs another), as 高安全's rule (DESIGN17 E4) asks. Never set in production.
+var reliableKeepController atomic.Bool
+
+// SetReliableKeepController sets reliableKeepController (lab only).
+func SetReliableKeepController(on bool) { reliableKeepController.Store(on) }
+
+// reliableController is an rc session's downlink controller: police.Wrap(solcc.BBRv1()), as a bb1 grant gets
+// (the relay's -solomon-cc BBRv1 switches apply; none of them compensates loss).
+func reliableController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+	return police.Wrap(solcc.BBRv1()), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }
 
 // labReliableDebug is a lab aid: a file every HTTPS/3 session started afterwards appends one line per second to
@@ -209,3 +224,50 @@ func ReliableMin() int { return int(reliableMin.Load()) }
 
 // tagStream marks a queued data envelope that goes as a capsule on the request stream (relay writeLoop).
 const tagStream = 4
+
+// P6 (docs/research/solomon-security-review.md, M2): cover takes the path data takes. Under rc (and the lab's
+// reliableAll) and under the lossy capsule switch, a data envelope that QUIC would retransmit rides the request
+// stream, and cover used to stay a QUIC DATAGRAM. An on-path observer who drops a few packets then saw a size-matched
+// resend about one RTT later after the drops of data and none after the drops of cover: drops alone told the two
+// apart. Now a cover envelope sized as a Data message longer than ReliableMin (CoverStream) follows the data rule of
+// its session and its writer: on the stream wherever such a data envelope would be, a DATAGRAM wherever it would not.
+// Which packets QUIC retransmits then depends on their size and the session's state, both of which cover shares with
+// data, and never on whether they carry data.
+
+// coverFollowsData is P6's lab switch: on (the default) cover takes the path data of its size takes; off, the former
+// rule (cover always a plain Cover DATAGRAM), for the tell's test and the cost measurement only.
+var coverFollowsData atomic.Bool
+
+func init() { coverFollowsData.Store(true) }
+
+// SetCoverFollowsData is the lab switch (coverFollowsData). Never cleared in production.
+func SetCoverFollowsData(on bool) { coverFollowsData.Store(on) }
+
+// CoverFollowsData reports coverFollowsData.
+func CoverFollowsData() bool { return coverFollowsData.Load() }
+
+// CoverStream reports whether a cover envelope sized as a Data message of asData bytes falls under the rule that
+// puts a Data message of that size on the reliable stream (ReliableMin).
+func CoverStream(asData int) bool { return coverFollowsData.Load() && asData > ReliableMin() }
+
+// CoverTag is the send-queue tag of a cover envelope sized as asData (tagStream when CoverStream).
+func CoverTag(asData int) uint8 {
+	if CoverStream(asData) {
+		return tagStream
+	}
+	return 0
+}
+
+// SendCoverCapsule writes a cover envelope as a capsule on stream, never waiting: when the stream's unsent backlog
+// has no room for it, or the stream refuses it, the cover is dropped, which shows nothing on the wire (data waits
+// in SendReliable instead). It reports whether the capsule was written.
+func SendCoverCapsule(stream ReliableStream, envelope []byte, backlog int, scratch *[]byte) bool {
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	*scratch = AppendDatagramCapsule((*scratch)[:0], envelope)
+	if stream.UnsentBytes()+len(*scratch) > backlog {
+		return false
+	}
+	return stream.TryWriteAll(*scratch) == nil
+}

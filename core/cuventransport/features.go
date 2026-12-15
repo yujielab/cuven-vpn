@@ -91,11 +91,14 @@ const (
 	NegUtm   NegBit = 24 // UDP-TERM (docs/design/UDP-TERM.md): with trm, the relay terminates UDP flows on CONNECT-UDP requests
 	NegUfec  NegBit = 25 // UDP-TERM loss repair (udpterm_fec.go): with utm, FEC on terminated flows' own context IDs
 	NegAlt   NegBit = 26 // 备用服务器地址 (security review M6): the relay sends its alternate addresses (ae) inside the tunnel
-	// NegRC is R18 robustness's PROPOSAL (not assigned by the lead yet; a high position so it cannot collide with a
-	// lane taking the next free one): reliable carriage, the session's envelopes as capsules on the request stream
-	// under a loss-tolerant controller (reliable_carriage.go). HTTPS/3 only.
+	// NegRCG asks for gated reliable carriage on HTTPS/3 (gated_carriage.go; 智能): fec, dup and spl stay, and each
+	// sender moves its data envelopes to capsules on the request stream only while its path is lossy and it is
+	// backlogged. No controller changes. Never granted together with rc.
+	NegRCG NegBit = 27
+	// NegRC asks for reliable download on HTTPS/3. The relay sends WireGuard ciphertext as capsules on the
+	// request stream under BBRv1 (reliable_carriage.go). The client's upload is unchanged.
 	NegRC NegBit = 39
-	// NegOrd is R18 robustness's second PROPOSAL (same caveat): ordered release for LOSSY-1 (fec_order.go), with
+	// NegOrd is R18 robustness's proposal for ordered release for LOSSY-1 (fec_order.go), with
 	// fec: both sides release SeqData in sequence order, keep the resend ring at every level, and send under a
 	// loss-tolerant controller. HTTPS/3 only, never with rc.
 	NegOrd NegBit = 38
@@ -108,7 +111,7 @@ var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
 	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1", NegSpc: "spc",
-	NegUtm: "utm", NegUfec: "ufec", NegAlt: "alt",
+	NegUtm: "utm", NegUfec: "ufec", NegAlt: "alt", NegRCG: "rcg",
 	NegOrd: "ord", NegRC: "rc",
 }
 

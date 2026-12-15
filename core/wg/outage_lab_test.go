@@ -48,6 +48,11 @@ func TestOutageLab(t *testing.T) {
 		SetQUICProbeCeiling(time.Duration(v) * time.Millisecond)
 		t.Cleanup(func() { SetQUICProbeCeiling(0) })
 	}
+	if os.Getenv("CUVEN_QUIC_PROBE_SPLIT") == "1" { // P7 (outage_recover.go): both sides
+		SetQUICProbeSplit(true)
+		testHTTPS3Options.ProbeSplit = true
+		t.Cleanup(func() { SetQUICProbeSplit(false) })
+	}
 	rtt := envDuration("CUVEN_OUTAGE_RTT", 80*time.Millisecond)
 	cases := []string{"reconnect", "blackout"}
 	if v := os.Getenv("CUVEN_OUTAGE_CASES"); v != "" {
@@ -158,6 +163,10 @@ func outageReconnect(t *testing.T, rtt, outage time.Duration) (float64, string) 
 	}
 }
 
+// outageOnOpen and outageOnBack, when set, run with outageBlackout's client once its tunnel is proven and right
+// after the path returns.
+var outageOnOpen, outageOnBack func(client *Tunnel)
+
 // outageBlackout runs one blackout run in a download and returns the stall beyond the blackout.
 func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string) {
 	env := newTestEnv(t, true, 0)
@@ -175,6 +184,9 @@ func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string)
 	}
 	defer client.Close()
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	if outageOnOpen != nil {
+		outageOnOpen(client)
+	}
 	go func() {
 		tick := time.NewTicker(2 * time.Millisecond)
 		defer tick.Stop()
@@ -212,6 +224,9 @@ func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string)
 	time.Sleep(blackout)
 	wire := path.outageWire()
 	path.black(false)
+	if outageOnBack != nil {
+		outageOnBack(client) // R20: what the device does when the OS reports the network back
+	}
 	time.Sleep(5 * time.Second)
 	cancel()
 	<-done

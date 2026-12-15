@@ -29,6 +29,17 @@
 //	         and not held under the path's loss.
 //	ltbias=P Pace P per cent (at most 5) above the compensated rate (losstol.Config.PaceBias).
 //
+//	qcap     The queue cap (core/internal/cc/qcap) around the controller, BBRv1 or the loss-tolerant one: while the
+//	         path shows a standing queue of the sender's own, the bytes in flight are cut to B × (m+T)/(m+q), T the
+//	         target queue, a twelfth of the minimum RTT m (4 to 20 ms); without a queue, and against a queue that
+//	         cutting does not drain, the controller is unchanged. With drain the two act on different parts of
+//	         BBRv1's queue: drain empties what the 1.25 probe built once per gain cycle, the cap bounds what the
+//	         bandwidth filter's overestimate rebuilds between drains. It gives up on every capped round whose queue
+//	         stays above the target (qcap.Config.Futile), so ACK aggregation cannot walk it down to its floor.
+//	qcap=N   The same with a target of m/N (4 to 32). Measured alone at N=8 on the upload (fieldlab, bloated, n=10):
+//	         working latency p50 92.1 ms and p95 105.5 ms against BBRv1-in-losstol's 123.6 and 155.9, goodput equal.
+//	         N=12 and the combination with drain are argued, not measured.
+//
 // The final lab row sets CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast ("+" keeps the value free of commas).
 //
 // The app's 实验性功能 row "cc-drain" (core/mobile) sets drain and confirm on the client with Set.
@@ -43,6 +54,7 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/qcap"
 )
 
 // Options are the switches in force.
@@ -58,7 +70,13 @@ type Options struct {
 	LTBias float64
 	// LTMax is the loss-tolerant controller's MaxLoss (0: its default, 0.25).
 	LTMax float64
+	// QCap, when above 0, puts the controller under the queue cap with a target queue of the minimum RTT divided
+	// by it (qcap.Config.TargetDivisor).
+	QCap int
 }
+
+// QCapDivisor is the queue cap's target divisor when the token names none.
+const QCapDivisor = 12
 
 // set is Set's override (nil: the environment decides).
 var set atomic.Pointer[Options]
@@ -108,6 +126,12 @@ func Parse(v, lq string) Options {
 			}
 		case "confirm":
 			o.Confirm = true
+		case "qcap":
+			if val == "" {
+				o.QCap = QCapDivisor
+			} else if n, err := strconv.Atoi(val); err == nil && n >= 4 && n <= 32 {
+				o.QCap = n
+			}
 		case "ltmax":
 			if p, err := strconv.ParseFloat(val, 64); err == nil && p >= 1 && p <= 50 {
 				o.LTMax = p / 100
@@ -126,22 +150,38 @@ func (o Options) bbr() congestion.BBROptions {
 	return congestion.BBROptions{DrainToTarget: o.Drain, MinRTTConfirm: o.Confirm, DrainMaxRounds: o.DrainMax}
 }
 
+// capped returns c under the queue cap when o asks for it. qcap forwards what patch 19 asks of a wrapper, Inner
+// and the loss-tolerant controller's ambient loss, so callers that look for those through a wrapper still find
+// them.
+func (o Options) capped(c congestion.Controller) congestion.Controller {
+	if o.QCap <= 0 {
+		return c
+	}
+	return qcap.Wrap(c, qcap.Config{TargetDivisor: o.QCap, Futile: true})
+}
+
 // BBRv1 is Solomon's BBRv1: congestion.BBRv1 without a switch.
 func BBRv1() congestion.Controller {
 	o := Current()
 	if !o.Drain && !o.Confirm {
-		return congestion.BBRv1()
+		return o.capped(congestion.BBRv1())
 	}
-	return congestion.BBRv1With(o.bbr())
+	return o.capped(congestion.BBRv1With(o.bbr()))
 }
 
 // LossTol is Solomon's loss-tolerant controller: losstol.NewQUIC without a switch.
 func LossTol() congestion.Controller {
 	o := Current()
+	return o.capped(lossTol(o))
+}
+
+// lossTol is the loss-tolerant controller o asks for, without the queue cap.
+func lossTol(o Options) congestion.Controller {
+	o.QCap = 0
 	if (o == Options{}) || losstol.Default.OwnCore {
 		return losstol.NewQUIC()
 	}
-	cfg := losstol.Default
+	cfg := losstol.DefaultConfig() // with the loss book's switch (losstol.SetLossBook)
 	if o.Drain || o.Confirm {
 		b := o.bbr()
 		cfg.Inner = func() congestion.Controller { return congestion.BBRv1With(b) }

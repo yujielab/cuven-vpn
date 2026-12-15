@@ -1,6 +1,9 @@
 package cuventransport
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // R18 robustness, a PROPOSAL behind a switch (default off): ordered release for LOSSY-1 ("有序修复").
 //
@@ -208,5 +211,8 @@ func (s *FECSession) orderTakeOut() (out [][]byte, sink func([]byte)) {
 		return nil, nil
 	}
 	out, o.out = o.out, nil
+	if s.coverMsgs { // P6 (fec_cover.go): released cover is dropped here
+		out = slices.DeleteFunc(out, s.isCoverMessage)
+	}
 	return out, o.sink
 }

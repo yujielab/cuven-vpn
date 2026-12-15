@@ -33,6 +33,8 @@ type supervisor struct {
 	upgradedOn   string
 
 	throttle throttleState
+	// fast is the policer-signature path to the TCP A/B (throttle_fast.go; built in, on by default).
+	fast fastState
 	// arbiter decides and budgets every carrier change (carriers_throttle.go).
 	arbiter arbiter
 	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
@@ -46,6 +48,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// yields counts the stalls that yielded to a network change in a row (carriers_yield.go's bound).
+	yields yieldRun
 	// hibTimer is the next idle-hibernation check (carriers_hibernate.go, R18 prototype).
 	hibTimer *time.Timer
 }
@@ -94,6 +98,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
 		stopTimer(&s.hibTimer)
+		stopTimer(&s.fast.timer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
 		}
@@ -145,6 +150,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.closeWindow(ctx, s)
 		case <-timerC(s.throttle.trialTimer):
 			m.endTrial(ctx, s)
+		case <-timerC(s.fast.timer):
+			m.fastTick(ctx, s)
 		case <-timerC(s.upgradeTimer):
 			m.tryUpgrade(ctx, s)
 		case <-timerC(s.healthyTimer):
@@ -180,31 +187,42 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac == nil || !m.pathUsable() {
 		return
 	}
+	// carriers_yield.go: the OS already reported a new path, or reports one while the stall is being handled.
+	yield := m.yieldOK(s)
+	if m.stallYields(ctx, s, yield) {
+		return
+	}
 	// REL-2 / PROBE-4: pre-dial a replacement beside the probe, or keep the one suspicion started
 	// (carriers_predial.go).
 	pre := m.predialForStall(ctx, s)
-	if !m.confirmStall(ctx, ac) {
+	// scope is ctx unless the stall may yield; then a network change cuts the confirmation and the migration short.
+	scope, end := m.stallScope(ctx, s, yield)
+	if !m.confirmStall(scope, ac) {
+		end()
 		pre.discard()
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
-	if ac.conn.kind() == CarrierHTTPS3 {
+	migrated := false
+	if ac.conn.kind() == CarrierHTTPS3 && !(pre.ready() && predialSkipMigrate.Load()) {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
-		if !(pre.ready() && predialSkipMigrate.Load()) {
-			mctx, cancel := m.migrationBudget(ctx, pre, false)
-			err := m.migrate(mctx, ac, m.currentHint())
-			cancel()
-			if err == nil {
-				pre.discard()
-				m.migrations.Add(1)
-				// The throttle windows measured the stalled path.
-				m.pathChanged(s)
-				return
-			}
-		}
-		if m.caches.memory.quicStalled(time.Now()) {
-			m.caches.memory.setImpaired(m.currentHint().Key(), true)
-		}
+		mctx, cancel := m.migrationBudget(scope, pre, false)
+		migrated = m.migrate(mctx, ac, m.currentHint()) == nil
+		cancel()
+	}
+	if cut := end(); migrated {
+		pre.discard()
+		m.migrations.Add(1)
+		// The throttle windows measured the stalled path.
+		m.pathChanged(s)
+		return
+	} else if cut {
+		// A network change arrived meanwhile: it is handled next (netCh is posted), on the path the OS reports.
+		pre.discard()
+		return
+	}
+	if ac.conn.kind() == CarrierHTTPS3 && m.caches.memory.quicStalled(time.Now()) {
+		m.caches.memory.setImpaired(m.currentHint().Key(), true)
 	}
 	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 		m.relapse(s)

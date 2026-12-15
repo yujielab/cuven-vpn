@@ -157,6 +157,14 @@ type HTTPS3Options struct {
 	// CoverPauseSilent (outage_recover.go) skips a Solomon session's downstream cover while nothing has arrived from
 	// the client for max(3·SRTT, 500 ms), so an outage does not fill the congestion window with cover.
 	CoverPauseSilent bool
+	// ProbeSplit (quic-go patch 46, outage_recover.go) gives every connection of the listener split probe pairs:
+	// one probe per PTO, never ahead of upstream's two per doubling PTO, the gaps between them probed. ProbeCeiling,
+	// if set, wins for the connections it arms.
+	ProbeSplit bool
+	// ProbeOnHeard (quic-go patch 58, outage_recover.go) arms the reactive probe on the connections that carry an
+	// authorized Cuven Solomon session: the first 1-RTT packet heard from the client while PTOs run is answered
+	// with one probe at once. The PTO timer is quic-go's, so a silent client is probed exactly as before.
+	ProbeOnHeard bool
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -300,7 +308,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0,
-		coverPauseSilent: opts.CoverPauseSilent}
+		coverPauseSilent: opts.CoverPauseSilent, probeOnHeard: opts.ProbeOnHeard}
 	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
 		relay.answer = newBrowserAnswer(decoy, opts.DecoyURL == "")
 	}
@@ -356,14 +364,17 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			romeProbeDemand(conn, false)                        // recover-probe-relay: only a Rome session's connection probes at the ceiling
 			solomonProbeDemand(conn, relay.probeCeiling, false) // and only a Solomon session's with -quic-probe-ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
 			return context.WithValue(ctx, quicConnKey{}, conn)
 		},
 	}
-	stop := context.AfterFunc(ctx, func() { server.Close() })
+	// ServeListener borrows the QUIC listener. Stop it first so a client
+	// reconnecting while HTTP/3 drains cannot finish a new handshake here
+	// and wait for SETTINGS that will never arrive. Closing the listener
+	// unblocks ServeListener, then Close below ends the active connections.
+	stop := context.AfterFunc(ctx, func() { quicListener.Close() })
 	defer stop()
 	err = server.ServeListener(quicListener)
 	server.Close()
@@ -395,9 +406,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
 	}
-	if d, ok := romeProbeCeiling(); ok && opts.Rome != nil { // a relay that serves Rome
-		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
-	}
+	config.ProbeSplit = opts.ProbeSplit // quic-go patch 46 (outage_recover.go)
+
 	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
 		config.ProbeCeiling, config.ProbeCeilingWindow = opts.ProbeCeiling, solomonProbeWindow
 		config.ProbeCeilingJitter = opts.ProbeCeiling / 4 // quic-go patch 45: 150–250 ms at 200
@@ -1168,6 +1178,8 @@ type https3Relay struct {
 	answer *browserAnswer
 	// coverPauseSilent is HTTPS3Options.CoverPauseSilent.
 	coverPauseSilent bool
+	// probeOnHeard is HTTPS3Options.ProbeOnHeard.
+	probeOnHeard bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
@@ -1377,6 +1389,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	raiseCarrierWindow(w)
 	solomonProbeDemand(conn, h.probeCeiling, true) // 断网快速恢复 (outage_recover.go); nothing without it
+	solomonProbeOnHeard(conn, h.probeOnHeard)      // the reactive probe (quic-go patch 58), this session's connection only
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.
@@ -1447,6 +1460,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}()
 		}
 	}
+	// Gated reliable carriage (gated_carriage.go): the writer gates the download; no controller changes.
+	carrier.gated.Store(granted.bits.Has(NegRCG))
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
 		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
@@ -1467,6 +1482,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
 		}
+		trm.repeat.Store(granted.bits.Has(NegDup)) // LOSSY-E's flow-start copy, on its CONNECT streams too
 		if granted.bits.Has(NegUtm) && h.hub.udpTerm != nil {
 			trm.grantUDP(h.hub.udpTerm) // UDP-TERM (udp_term.go): before the session is visible to its requests
 		}
@@ -1567,6 +1583,11 @@ type h3EnvelopeConn struct {
 	reliable atomic.Bool
 	// ordered: the session runs LOSSY-1 with ordered release (granted NegOrd; fec_order.go).
 	ordered atomic.Bool
+	// gated: the session was granted rcg (gated_carriage.go): data envelopes ride the stream while the download is
+	// lossy and backlogged.
+	gated atomic.Bool
+	// gateState is the writer's lane now, for the session's loss repair and flow-start copies (GatedState).
+	gateState GatedState
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
 	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
@@ -1673,11 +1694,15 @@ func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.
-func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
+func (c *h3EnvelopeConn) sendCover(envelope []byte) bool { return c.sendCoverAs(envelope, 0) }
+
+// sendCoverAs is sendCover for an envelope sized as a Data message of asData bytes: the writer sends it the way it
+// sends such a data envelope (P6, reliable_carriage.go).
+func (c *h3EnvelopeConn) sendCoverAs(envelope []byte, asData int) bool {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return false
 	}
-	return c.queue.PushCover(envelope)
+	return c.queue.PushCoverTag(envelope, CoverTag(asData))
 }
 
 // writeLoop hands the queued envelopes to quic-go, data first, until done.
@@ -1690,10 +1715,29 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	if lossy != nil {
 		lossStats = ConnLossStats(c.conn)
 	}
+	var gate *GatedMeter // rcg (gated_carriage.go); nil: not granted
+	var gateStats func() GatedStats
+	if c.gated.Load() && c.conn != nil {
+		gate, gateStats = NewGatedMeter(), ConnGatedStats(c.conn)
+	}
+	gateStream, _ := any(c.stream).(ReliableStream)
+	gatedNow := false // the lane of the envelope before this one
 	for {
 		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
+		}
+		if gate != nil {
+			// The sender's own state (gatemeter): on the stream lane its unsent bytes, on the DATAGRAM lane a send
+			// queue that is not empty although the writer just took from it.
+			busy := c.queue.DataQueued() > 0
+			if gatedNow {
+				busy = gateStream != nil && gateStream.UnsentBytes() >= GatedStreamBusy
+			}
+			now := time.Now()
+			gate.Busy(now, busy)
+			gatedNow = gate.Reliable(now, gateStats)
+			c.gateState.Set(gatedNow, gate.Loss())
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
@@ -1709,6 +1753,12 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
 		}
 		switch {
+		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || gatedNow || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
+			// P6 (reliable_carriage.go): cover a data envelope of its size would ride the stream as rides it too;
+			// without room it is dropped, never sent another way.
+			if rs, ok := any(c.stream).(ReliableStream); ok {
+				SendCoverCapsule(rs, envelope, c.reliableBacklog(), &capsule)
+			}
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
@@ -1720,6 +1770,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			} else {
 				_ = SendConnectUDP(c.writer, envelope)
 			}
+		case gatedNow: // rcg: every data envelope while the session is lossy and backlogged (gated_carriage.go)
+			_, _ = SendConnectUDPCapsule(c.writer, envelope) // best effort, as the lossy capsule lane: over the backlog bound it is dropped
 		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
 			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The ONE final lab run, both protocols (the owner allows a single one): Cuven Rome and Cuven Solomon, each with every
-# final switch ("Rome-all", "Solomon all") and with today's defaults ("Rome", "Solomon 标准"), against Solomon's rivals:
+# final switch ("Rome-held", "Solomon all": Solomon's built-in defaults) and Rome with today's defaults ("Rome"), plus
+# "Solomon 智能 all", against Solomon's rivals:
 # Hysteria 2 with BBR and with Brutal, TUIC v5, WireGuard, VLESS+REALITY+Vision and NaiveProxy (reported "not built"
 # when build-rivals.sh has no binary for it). The matrix has no plain-HTTP/3 rival row; HTTP/3 is a measure (h3). All
 # 9 paths, n=10, every measure. Then the verdicts per cell:
-#   COPYBAR.md          Rome's bar (docs/branches/ROME.md): Rome-all against the better Hysteria 2 row
+#   COPYBAR.md          Rome's bar (docs/branches/ROME.md): the shipped Rome row against the better Hysteria 2 row (Rome-held is the base)
 #   COPYBAR-solomon.md  Solomon's bar (docs/branches/SOLOMON.md, owner 12/9): "Solomon all" against the best of its six
 #                       rivals; every cell must lead, the five capped cells "at limit + secondary metric"
 #   COPYBAR-today.md, COPYBAR-solomon-today.md, COPYBAR-socks.md   today's rows, and Rome's SOCKS client
@@ -33,7 +34,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # ---------------------------------------------------------------------------------------------------------------
 # THE LISTS TO EDIT.
 #
-# Rome-all's switches, separated by spaces or new lines.
+# Rome-held's switches, separated by spaces or new lines.
 #   name         a Cuven Rome experiment switch (core/rome/exp) for both ends: the relay's -rome-exp and the
 #                product client's CUVEN_ROME_EXP; name=value as the switch takes it
 #   rexp:name    relay only;  cexp:name  client only
@@ -42,12 +43,12 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # The switches built into Rome (core/rome/exp's builtin table, the relay's -rome-quic-cc losstol and
 # -rome-resume-session-kb 8192 defaults) are on in every Rome row and left this list (rome-builtin2, 12/9): the
 # "Rome" row measures the defaults. What is left are the HELD switches (docs/research/rome-builtin.md), on top of
-# the defaults: pmtu1500 and nofullpad (each adds a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
-# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured), recover-probe and
-# recover-probe-relay (a 200 ms probe series into an outage is a tell). procs=1 overrides the fair cost
-# cell's GOMAXPROCS for Rome-all's client. A built-in switch is turned off for an A/B with name=off (no commas).
-ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
-  pmtu1500 rexp:nofullpad cexp:procs=1 rexp:gc-relay=50 cexp:recover-probe rexp:recover-probe-relay
+# the defaults (pmtu1500 left the list, R21): nofullpad (a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
+# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured). recover-probe and
+# recover-probe-relay left the list in R21: removed, probe-heard is built in instead. procs=1 overrides the fair cost
+# cell's GOMAXPROCS for Rome-held's client. A built-in switch is turned off for an A/B with name=off (no commas).
+ROME_HELD_SWITCHES=${ROME_HELD_SWITCHES:-"
+  rexp:nofullpad cexp:procs=1 rexp:gc-relay=50
 "}
 #
 # Solomon all's switches ("Solomon all" in the tables): cuven-matrix -solomon keys, on top of today's 标准 (obf:1,transport:0,cc:0).
@@ -55,17 +56,13 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   relay:-flag=value   one relay flag;  env:KEY=VALUE   for the client engine and the relay
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
 # Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput, UDP-TERM (标准 only, as TCP 加速).
-SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
-  env:CUVEN_SPECULATIVE=1 env:CUVEN_SPECULATIVE_GRANTED=1 relay:-tcp-termination-speculative relay:-handshake-replay
-  env:CUVEN_BROWSER_OPENING=1
-  relay:-cover-pause-silent relay:-quic-probe-ceiling=200 env:CUVEN_QUIC_PROBE_CEILING=200
-  env:CUVEN_STALL_TCP_LEG=1 env:CUVEN_FAST_STALL=1 env:CUVEN_TERM_WATCH=1
-  env:CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast env:CUVEN_R18_DOWN_LOSSTOL=1
-  exp:idle-keepers exp:idle-hibernate env:CUVEN_R18_PROCS=1 relay:-tcp-termination-readahead
-  env:CUVEN_R18_GAPHOLD=1 env:CUVEN_R18_LOSSY_CAPSULE=3
-  env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25
-  env:CUVEN_R18_UDPTERM=1 relay:-udp-termination env:CUVEN_R18_UDPFEC=1 relay:-udp-termination-fec
-"}
+# Built in (SGT 12/9, docs/research/solomon-builtin.md): every switch that was here is now a protocol default in its
+# modes (relay flags default on, the client's wg/builtin.go and mobile rows), or held off until its finding is fixed
+# (lossy capsules and rc: review M2; the probe ceiling: M3; the lean wire: R17's tell; hibernation; alternate relay
+# addresses: H2), or removed. So "Solomon all" is the protocol as shipped: its defaults. A held switch goes back
+# here only once it is fixed and built in. The lab turns a built-in off with env:CUVEN_LAB_OFF=name+name (names in
+# wg/builtin.go and the mobile row ids) or relay:-flag=false.
+SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-""}
 #
 # Restricted rows: extra Solomon rows that run only some paths and measures (e.g. 高安全/优先TCP under loss), one
 # per line: LABEL|PATHS|MEASURES|KEYS, KEYS as cuven-matrix -solomon takes them (comma-separated; the row is named
@@ -86,8 +83,11 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # rival arms FIELDLAB_BIN/hysteria and FIELDLAB_BIN/xray plus root, ip, tc and tcpdump (Reality's netns).
 # final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
 # a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
+# final-handover.sh: 3.3 h estimated from its scenario lengths, never run on this tree (prep, SGT 12/15): the mobile
+# handover cell, scenarios bbm and mbb on every row and the controls steady1, steady3, steady10 and dip on the own
+# rows; needs root, network namespaces and the pinned rivals.
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1
+  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1 final-handover.sh:3.3
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -97,24 +97,27 @@ RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,nai
 SOLOMON_BASE="obf:1,transport:0,cc:0"
 # FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
+# "Solomon 标准" (row solomon) is dropped: with every switch built in, "Solomon all" is 标准 as shipped, and the
+# pre-built-in behaviour is no longer a configuration anyone runs. Add "solomon" back to FINAL_ROWS with
+# SOLOMON_ALL_SWITCHES set to env:CUVEN_LAB_OFF=... and relay:-flag=false keys to measure an older baseline.
 # smart-all is "Solomon 智能 all" (lead 12/9: the app's 模式 offers 智能 · 标准 · 高安全, and 智能 may become the default):
 # 智能模式 as the app starts it (cuven-matrix smart:1: mobile.SetSolomonMode("smart") without highSecurity, and
 # ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
 # the keys of features 智能 never gets (TCP 加速, UDP 加速 and what rides on them) with a note on stderr
 # (core/internal/fieldlab/matrix/smart.go). One more own row: ≈ 6.8 host-hours at N=10 over the 9 paths.
-FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}
+FINAL_ROWS=${FINAL_ROWS:-"rome-held rome solomon-all smart-all"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
 
 rome_spec() {
-	local spec="Rome-all=carrier:auto,ref:1" t
-	for t in $ROME_ALL_SWITCHES; do
+	local spec="Rome-held=carrier:auto,ref:1" t
+	for t in $ROME_HELD_SWITCHES; do
 		case "$t" in
 		*:*) spec+=",$t" ;;
 		*) spec+=",exp:$t" ;;
 		esac
 	done
-	case " $FINAL_ROWS " in *" rome-all "*) ;; *) spec="" ;; esac
+	case " $FINAL_ROWS " in *" rome-held "*) ;; *) spec="" ;; esac
 	case " $FINAL_ROWS " in *" rome "*) spec+="${spec:+;}Rome=carrier:auto" ;; esac
 	echo "$spec"
 }
@@ -144,7 +147,6 @@ exp_hint() {
 		k=${t#env:}
 		k=${k%%=*}
 		case "$k" in
-		CUVEN_LOSSREPAIR) id=lossrepair ;;
 		CUVEN_QUIC_PROBE_CEILING) id=outage-recover ;;
 		CUVEN_STALL_TCP_LEG | CUVEN_FAST_STALL | CUVEN_TERM_WATCH) id=block-switch ;;
 		CUVEN_NO_TIMEWAIT) id=no-timewait ;;
@@ -174,14 +176,32 @@ cost_env() {
 # (core/mobile); a relay flag must be declared by the relay's flag set. The other keys are checked by cuven-matrix.
 check_switches() {
 	local t name missing=() commas=()
-	for t in $ROME_ALL_SWITCHES $SOLOMON_ALL_SWITCHES; do
+	for t in $ROME_HELD_SWITCHES $SOLOMON_ALL_SWITCHES; do
 		case "$t" in *,*) commas+=("$t") ;; esac
 	done
 	if [ ${#commas[@]} -gt 0 ]; then
 		echo "a switch cannot contain a comma (the rows split on commas; write lists with '+'): ${commas[*]}" >&2
 		return 1
 	fi
-	for t in $ROME_ALL_SWITCHES $SOLOMON_ALL_SWITCHES; do
+	# The Rome row ("Rome-held") prices only HELD switches on top of the shipped defaults (docs/research/rome-builtin.md:
+	# nofullpad, procs, gc-relay — pmtu1500 left the list and recover-probe was removed, R21). A built-in default
+	# belongs off this list; a key that is neither built-in nor held is a typo or a dropped switch that would quietly
+	# skew the final row, so the check refuses it.
+	local held known=" nofullpad procs gc-relay " unheld=()
+	for t in $ROME_HELD_SWITCHES; do
+		case "$t" in
+		exp:* | rexp:* | cexp:*) held=${t#*:} ;;
+		*:*) continue ;;
+		*) held=$t ;;
+		esac
+		held=${held%%=*}
+		case "$known" in *" $held "*) ;; *) unheld+=("$held") ;; esac
+	done
+	if [ ${#unheld[@]} -gt 0 ]; then
+		echo "Rome-row key neither built-in nor held (docs/research/rome-builtin.md): ${unheld[*]}" >&2
+		return 1
+	fi
+	for t in $ROME_HELD_SWITCHES $SOLOMON_ALL_SWITCHES; do
 		case "$t" in
 		exp:* | rexp:* | cexp:*) name=${t#*:} ;;
 		relay:-*) name=${t#relay:-} ;;
@@ -214,11 +234,18 @@ copybar() { # copybar FINAL OUT...: every verdict file into FINAL
 	local final=$1
 	shift
 	cb() { (cd "$ROOT/core" && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-copybar "$@"); }
+	# COPYBAR.md judges the shipped row (copybar Defaults: "Rome" against the better rival, base "Rome-held").
 	cb "$@" >"$final/COPYBAR.md"
-	cb -rome Rome -base Rome-all "$@" >"$final/COPYBAR-today.md"
+	# The held row's own standing against the rivals (what the held nofullpad, procs=1 and gc-relay=50 would score), base the
+	# shipped Rome.
+	cb -rome Rome-held -base Rome "$@" >"$final/COPYBAR-today.md"
+	# Cost rule (R21): the protocol/cost cell is Rome-socks (cuven-rome-labclient over SOCKS) against the better
+	# rival, which in the SOCKS cost cells is Hysteria 2's own SOCKS client; -base Rome is the in-tunnel row.
 	cb -rome Rome-socks -base Rome "$@" >"$final/COPYBAR-socks.md"
 	cb -bar solomon "$@" >"$final/COPYBAR-solomon.md"
-	cb -bar solomon -rome "Solomon 标准" -base "Solomon all" "$@" >"$final/COPYBAR-solomon-today.md"
+	case " $FINAL_ROWS " in *" solomon "*)
+		cb -bar solomon -rome "Solomon 标准" -base "Solomon all" "$@" >"$final/COPYBAR-solomon-today.md" ;;
+	esac
 }
 
 # Estimated hours of one path on one host: rows × n × the seconds one run of every measure takes on the clean path

@@ -67,11 +67,19 @@ type Config struct {
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 
-	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
-	// window growth asks it.
+	// streamWindow is the receive window limit for this dial (S1, resume.go).
+	// attachWith binds it to the connection before starting the carrier race.
 	streamWindow func() (limit uint64, known bool)
 	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
 	demand func() bool
+	// quicProven is called when a carrier Q connection completed its handshake on this network after carrier T won
+	// the race (race.go, settleQUIC); New sets it (recover.go: recover-return-q).
+	quicProven func()
+	// keepQUIC is offered the carrier Q connection that lost the race to T but completed its handshake within the
+	// grace (race.go, settleQUIC), with rebind, which points the connection's receive-window limit at another
+	// attachment's. It returns whether it took the connection; otherwise the race closes it, as before. New sets
+	// it (recover.go: cold-keep-q).
+	keepQUIC func(c Carrier, rebind func(limit func() (uint64, bool))) bool
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
@@ -93,6 +101,7 @@ type UDPStats struct {
 	FECRepairs, FECRetransmits, FECRecovered uint64
 	FECSplit                                 uint64 // payloads over the room sent in pieces
 	FECGateOns                               uint64 // times this side's loss gate turned FEC on
+	FitDrops                                 uint64 // exp:fit: device QUIC probes over the datagram room dropped
 }
 
 // ReconnectReason says why the engine asks the session to move to a new connection.
@@ -244,11 +253,11 @@ type udpMux interface {
 	// detach stops sending: the connection is gone (payloads meanwhile are dropped, spec §7.3).
 	detach()
 	// datagram delivers one UDP payload (an HTTP Datagram or a DATAGRAM capsule, flow_id already parsed).
-	datagram(flowID uint64, payload []byte)
+	datagram(a Attachment, flowID uint64, payload []byte)
 	// capsule delivers ROME_UDP_STATUS and ROME_UDP_CLOSE.
-	capsule(typ uint64, value []byte)
-	// settings delivers the server's ROME_SETTINGS on an attachment (exp:udpfec), possibly before its attach.
-	settings(a Attachment, set rome.Settings)
+	capsule(a Attachment, typ uint64, value []byte)
+	// offerFEC reports UDP_FEC=1 on a, possibly before its attach.
+	offerFEC(a Attachment)
 	// counters returns the UDP counters for Stats.
 	counters() UDPStats
 	// close ends every UDP flow (session over).
@@ -263,13 +272,13 @@ type noUDP struct{}
 func (noUDP) open() (tunnel.UDPSession, error) {
 	return nil, errors.New("romeclient: UDP not implemented (D1)")
 }
-func (noUDP) attach(Attachment)                  {}
-func (noUDP) detach()                            {}
-func (noUDP) datagram(uint64, []byte)            {}
-func (noUDP) capsule(uint64, []byte)             {}
-func (noUDP) close()                             {}
-func (noUDP) settings(Attachment, rome.Settings) {}
-func (noUDP) counters() UDPStats                 { return UDPStats{} }
+func (noUDP) attach(Attachment)                   {}
+func (noUDP) detach()                             {}
+func (noUDP) datagram(Attachment, uint64, []byte) {}
+func (noUDP) capsule(Attachment, uint64, []byte)  {}
+func (noUDP) close()                              {}
+func (noUDP) offerFEC(Attachment)                 {}
+func (noUDP) counters() UDPStats                  { return UDPStats{} }
 
 // Capsule is one capsule for the session stream.
 type Capsule struct {

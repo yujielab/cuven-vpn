@@ -71,7 +71,10 @@ func (s *RomeServer) applySender(rc *romeConn) {
 		if set == nil {
 			set = romeSetSender
 		}
-		_ = set(rc.quic, s.defaultCC())
+		ctrl := s.defaultCC()
+		if set(rc.quic, ctrl) == nil {
+			RomeNoteSender(rc.quic, ctrl) // rome_fecfloor.go: udpfec's gate reads its floor
+		}
 	}
 }
 
@@ -141,7 +144,8 @@ func (s *romeSession) changeCC(c rome.CC) rome.CC {
 	if err := quicConn.SetCongestionControl(t); err != nil {
 		return rome.CC{Mode: rome.ModeDefault, Reason: rome.CCPolicy}
 	}
-	if s.restoreTimer != nil { // a default sender still waiting for the interval is not wanted now
+	RomeNoteSender(quicConn, t) // turbo has no floor: udpfec's gate goes by its packet rule
+	if s.restoreTimer != nil {  // a default sender still waiting for the interval is not wanted now
 		s.restoreTimer.Stop()
 		s.restoreTimer = nil
 	}
@@ -187,7 +191,11 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 		s.restoreTimer.Stop()
 		s.restoreTimer = nil
 	}
-	err := romeChangeSender(c, s.srv.defaultCC())
+	ctrl := s.srv.defaultCC()
+	err := romeChangeSender(c, ctrl)
+	if err == nil {
+		RomeNoteSender(c, ctrl)
+	}
 	if !errors.Is(err, quic.ErrCongestionControlTooSoon) {
 		return
 	}

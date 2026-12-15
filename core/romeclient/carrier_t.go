@@ -17,6 +17,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -175,20 +176,27 @@ func newH2ClientConn(c net.Conn) (*http2.ClientConn, error) {
 
 // watch closes done once the HTTP/2 connection can take no more requests (closed, GOAWAY, or a broken transport).
 func (t *tCarrier) watch() {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for range tick.C {
-		if st := t.cc.State(); st.Closed || st.Closing {
+	stop := make(chan struct{})
+	// Quiet timers (quiet.go): with only the session stream open the period doubles, up to quietWatchMax.
+	idletick.Run(stop, tWatchEvery, quietBackoff(quietWatchMax, &watchFires), func(time.Time) bool {
+		st := t.cc.State()
+		if st.Closed || st.Closing {
 			_ = t.Close()
-			return
+			close(stop)
+			return false
 		}
 		select {
 		case <-t.done:
-			return
+			close(stop)
+			return false
 		default:
 		}
-	}
+		return st.StreamsActive > 1 || st.StreamsPending > 0 || st.StreamsReserved > 0
+	})
 }
+
+// tWatchEvery is watch's period while flows are open.
+const tWatchEvery = 250 * time.Millisecond
 
 func (t *tCarrier) Kind() CarrierKind                  { return CarrierT }
 func (t *tCarrier) Exporter() rome.Exporter            { return t.exporter }

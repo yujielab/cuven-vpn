@@ -33,6 +33,7 @@ type SendStream struct {
 
 	numOutstandingFrames int64 // outstanding STREAM and RESET_STREAM frames
 	retransmissionQueue  []*wire.StreamFrame
+	cuvenDupOffset       protocol.ByteCount // Cuven: patch 40, stream data below it was duplicated once
 
 	ctx       context.Context
 	ctxCancel context.CancelCauseFunc
@@ -53,6 +54,9 @@ type SendStream struct {
 	queuedResetStreamFrame *wire.ResetStreamFrame
 
 	dataForWriting []byte // during a Write() call, this slice is the part of p that still needs to be sent out
+	// Cuven: patch 56. dataKept: dataForWriting comes from WriteKept, so STREAM frames may hold slices of it;
+	// keptNext asks the next write for that.
+	dataKept, keptNext bool
 
 	writeLimiter func(int) int
 	// Set by the packetizer when writeLimiter reduces the allowed byte count. It makes the blocked
@@ -64,6 +68,20 @@ type SendStream struct {
 	nextFrameReserved bool
 	// nextFrameDeferred: nextFrame holds bytes WriteDeferred queued (Cuven: patch 43)
 	nextFrameDeferred bool
+
+	// Cuven: patch 38. repeatBelow and repeatSpacing (SetRepeat): each new STREAM frame with data below repeatBelow
+	// is sent once more, repeatSpacing() after it left; repeatQueue holds those copies until a packet takes them.
+	repeatBelow   protocol.ByteCount
+	repeatSpacing func() time.Duration
+	repeatBusy    uint64
+	repeatCopies  int // copies of each frame, each a spacing after the one before (SetRepeatCopies; 0 means 1)
+	repeatQueue   []*wire.StreamFrame
+	// Cuven: patch 38, SetRepeatWhole. repeatStart holds the stream's bytes below repeatBelow popped so far, in
+	// order from offset 0; repeatStarted is set once the first frame started the one chain of copies.
+	repeatWhole   bool
+	repeatStart   []byte
+	repeatFin     bool
+	repeatStarted bool
 
 	supportsResetStreamAt bool
 	finishedWriting       bool // set once Close() is called
@@ -240,9 +258,12 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 	s.mutex.Lock()
 	s.writeLimiter = limiter
 	s.writeLimited = false
+	kept := s.keptNext // Cuven: patch 56
+	s.keptNext = false
 	defer func() {
 		s.writeLimiter = nil
 		s.writeLimited = false
+		s.dataKept = false // Cuven: patch 56
 		s.mutex.Unlock()
 	}()
 
@@ -264,6 +285,7 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 	}
 
 	s.dataForWriting = p
+	s.dataKept = kept // Cuven: patch 56
 
 	var (
 		deadlineTimer  *time.Timer
@@ -417,6 +439,9 @@ func (s *SendStream) popStreamFrame(maxBytes protocol.ByteCount, v protocol.Vers
 	f, blocked, hasMoreData := s.popNewStreamFrameForPacket(maxBytes, v)
 	if f != nil {
 		s.numOutstandingFrames++
+		if f.Offset < s.repeatBelow && (f.DataLen() > 0 || f.Fin) { // Cuven: patch 38
+			s.scheduleRepeat(f)
+		}
 	}
 	state := sendStateIdle
 	if hasMoreData && blocked == nil {
@@ -590,6 +615,10 @@ func (s *SendStream) popNewStreamFrame(maxDataLen protocol.ByteCount) (_ *wire.S
 		return nextFrame, s.nextFrame != nil || s.dataForWriting != nil
 	}
 
+	if s.dataKept { // Cuven: patch 56
+		f := s.popKeptStreamFrame(maxDataLen)
+		return f, s.dataForWriting != nil || s.nextFrame != nil || s.finishedWriting
+	}
 	f := wire.GetStreamFrame()
 	f.Fin = false
 	f.StreamID = s.streamID
@@ -614,6 +643,9 @@ func (s *SendStream) newPooledStreamFrame(offset protocol.ByteCount, data []byte
 
 func (s *SendStream) popRetransmissionFrame(maxBytes protocol.ByteCount, v protocol.Version) (_ ackhandler.StreamFrame, hasMore bool) {
 	s.mutex.Lock()
+	if s.shutdownErr == nil && s.resetErr == nil && len(s.retransmissionQueue) == 0 && len(s.repeatQueue) > 0 {
+		return s.popRepeatFrame(maxBytes, v) // Cuven: patch 38; unlocks
+	}
 	if s.shutdownErr != nil || len(s.retransmissionQueue) == 0 {
 		s.mutex.Unlock()
 		return ackhandler.StreamFrame{}, false
@@ -625,7 +657,7 @@ func (s *SendStream) popRetransmissionFrame(maxBytes protocol.ByteCount, v proto
 		hasMore = true
 	} else {
 		s.retransmissionQueue = s.retransmissionQueue[1:]
-		hasMore = len(s.retransmissionQueue) > 0
+		hasMore = len(s.retransmissionQueue) > 0 || len(s.repeatQueue) > 0 // Cuven: patch 38
 	}
 	if f != nil {
 		// The frame might have been truncated to the reliable size.
@@ -762,6 +794,11 @@ func (s *SendStream) SetReliableBoundary() {
 
 // returnFramesToPool returns all queued frames to the sync.Pool
 func (s *SendStream) returnFramesToPool() {
+	for _, f := range s.repeatQueue { // Cuven: patch 38
+		f.PutBack()
+	}
+	clear(s.repeatQueue)
+	s.repeatQueue = nil
 	for _, f := range s.retransmissionQueue {
 		f.PutBack()
 	}
@@ -1082,7 +1119,7 @@ func (s *sendStreamAckHandler) OnLost(f wire.Frame) {
 
 	sf.DataLenPresent = true
 	wasEmpty := len(s.retransmissionQueue) == 0
-	s.retransmissionQueue = append(s.retransmissionQueue, sf)
+	s.retransmissionQueue = queueRetransmissionFrame(s.retransmissionQueue, sf) // Cuven: patch 48 (cuven_retransmit.go)
 	s.mutex.Unlock()
 
 	if wasEmpty {
@@ -1130,4 +1167,178 @@ func (s *sendStreamResetStreamHandler) OnLost(f wire.Frame) {
 	s.numOutstandingFrames--
 	s.mutex.Unlock()
 	s.sender.onHasStreamControlFrame(s.streamID, (*SendStream)(s))
+}
+
+// SetRepeat makes the stream send each new STREAM frame that carries data below offset below a second time, in a
+// later packet, spacing() after the first copy left (Cuven: patch 38). A loss of either copy then costs at most the
+// spacing instead of a loss-detection round trip or a PTO. The repeat is not retransmitted when lost and does not
+// keep the stream open: the first copy's loss recovery is unchanged. It is skipped once every frame sent so far was
+// acknowledged, or the stream was reset or closed for shutdown, and, with busy > 0, when the connection sent more
+// than busy bytes between the first copy and the repeat's time: packets that follow a loss reveal it within about
+// a round trip, and on a link that is busy the repeat's bytes are not free. below = 0 turns it off. Call it before
+// the first Write; spacing must not block.
+func (s *SendStream) SetRepeat(below int, spacing func() time.Duration, busy int) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if below <= 0 || spacing == nil {
+		s.repeatBelow, s.repeatSpacing, s.repeatBusy = 0, nil, 0
+		return
+	}
+	s.repeatBelow, s.repeatSpacing, s.repeatBusy = protocol.ByteCount(below), spacing, uint64(max(busy, 0))
+}
+
+// SetRepeatCopies sets how many copies SetRepeat sends of each frame (default 1), each spacing() after the one
+// before; the busy, acknowledgement and reset rules are checked before each (Cuven: patch 38).
+func (s *SendStream) SetRepeatCopies(n int) {
+	s.mutex.Lock()
+	s.repeatCopies = n
+	s.mutex.Unlock()
+}
+
+// RepeatCopiesSent counts the copy frames (SetRepeat) this process's streams handed to a packet, for tests.
+var RepeatCopiesSent atomic.Uint64
+
+// repeatSent is the connection's bytes sent, for SetRepeat's busy rule: the sender is a *Conn outside tests.
+type repeatSent interface{ bytesSentSoFar() uint64 }
+
+// scheduleRepeat queues a copy of f's data below repeatBelow after the spacing. Called with the mutex held.
+func (s *SendStream) scheduleRepeat(f *wire.StreamFrame) {
+	if s.repeatWhole {
+		s.scheduleRepeatWhole(f)
+		return
+	}
+	m := wire.GetStreamFrame()
+	m.StreamID, m.Offset, m.DataLenPresent = f.StreamID, f.Offset, true
+	n := min(f.DataLen(), s.repeatBelow-f.Offset)
+	m.Data = m.Data[:n]
+	copy(m.Data, f.Data[:n])
+	m.Fin = f.Fin && n == f.DataLen()
+	counter, _ := s.sender.(repeatSent)
+	busy, spacing, left := s.repeatBusy, s.repeatSpacing, max(s.repeatCopies, 1)
+	var sent uint64
+	if counter != nil && busy > 0 {
+		sent = counter.bytesSentSoFar()
+	}
+	var fire func()
+	fire = func() {
+		left--
+		if counter != nil && busy > 0 && counter.bytesSentSoFar()-sent > busy {
+			m.PutBack()
+			return
+		}
+		s.mutex.Lock()
+		if s.shutdownErr != nil || s.resetErr != nil || s.completed || s.numOutstandingFrames == 0 && len(s.retransmissionQueue) == 0 {
+			s.mutex.Unlock()
+			m.PutBack()
+			return
+		}
+		c := m
+		if left > 0 {
+			c = wire.GetStreamFrame()
+			c.StreamID, c.Offset, c.DataLenPresent, c.Fin = m.StreamID, m.Offset, true, m.Fin
+			c.Data = c.Data[:len(m.Data)]
+			copy(c.Data, m.Data)
+		}
+		wasEmpty := len(s.retransmissionQueue) == 0 && len(s.repeatQueue) == 0
+		s.repeatQueue = append(s.repeatQueue, c)
+		s.mutex.Unlock()
+		if wasEmpty {
+			s.sender.onHasStreamRetransmission(s.streamID, s)
+		}
+		if left > 0 {
+			time.AfterFunc(spacing(), fire)
+		}
+	}
+	time.AfterFunc(spacing(), fire)
+}
+
+// popRepeatFrame pops the next repeat copy for a packet. Called with the mutex held; it unlocks.
+func (s *SendStream) popRepeatFrame(maxBytes protocol.ByteCount, v protocol.Version) (ackhandler.StreamFrame, bool) {
+	f := s.repeatQueue[0]
+	newFrame, needsSplit := f.MaybeSplitOffFrame(maxBytes, v)
+	hasMore := true
+	switch {
+	case needsSplit && s.repeatWhole && newFrame != nil:
+		// SetRepeatWhole: a copy is one frame in one packet. What this packet has no room for is not sent.
+		f.PutBack()
+		f = newFrame
+		s.repeatQueue = s.repeatQueue[1:]
+		hasMore = len(s.repeatQueue) > 0
+	case needsSplit:
+		f = newFrame
+	default:
+		s.repeatQueue = s.repeatQueue[1:]
+		hasMore = len(s.repeatQueue) > 0
+	}
+	s.mutex.Unlock()
+	if f == nil {
+		return ackhandler.StreamFrame{}, hasMore
+	}
+	RepeatCopiesSent.Add(1)
+	return ackhandler.StreamFrame{Frame: f, Handler: sendStreamRepeatHandler{}}, hasMore
+}
+
+// sendStreamRepeatHandler handles a repeat copy (patch 38): acknowledged or lost, it is only returned to the pool;
+// the first copy's own handler does the stream's accounting and loss recovery.
+type sendStreamRepeatHandler struct{}
+
+func (sendStreamRepeatHandler) OnAcked(f wire.Frame) { f.(*wire.StreamFrame).PutBack() }
+func (sendStreamRepeatHandler) OnLost(f wire.Frame)  { f.(*wire.StreamFrame).PutBack() }
+
+// SetRepeatWhole changes what SetRepeat copies (Cuven: patch 38): instead of a copy of every frame below the
+// offset, the stream sends at most SetRepeatCopies frames in all. The first frame starts one chain; each copy,
+// spacing() after the one before, is a single STREAM frame from offset 0 holding the bytes below the offset the
+// stream has sent by then (frames popped since the chain began join the copies that follow them). The busy,
+// acknowledgement and reset rules are checked before each copy, and a failed check ends the chain. Call it before
+// the first Write.
+func (s *SendStream) SetRepeatWhole(on bool) {
+	s.mutex.Lock()
+	s.repeatWhole = on
+	s.mutex.Unlock()
+}
+
+// scheduleRepeatWhole adds f's bytes below repeatBelow to the stream's start and, for the first frame, starts the
+// chain of copies. Called with the mutex held.
+func (s *SendStream) scheduleRepeatWhole(f *wire.StreamFrame) {
+	if f.Offset == protocol.ByteCount(len(s.repeatStart)) { // in order; a retransmission is below it
+		n := min(f.DataLen(), s.repeatBelow-f.Offset)
+		s.repeatStart = append(s.repeatStart, f.Data[:n]...)
+		s.repeatFin = f.Fin && n == f.DataLen()
+	}
+	if s.repeatStarted {
+		return
+	}
+	s.repeatStarted = true
+	counter, _ := s.sender.(repeatSent)
+	busy, spacing, left := s.repeatBusy, s.repeatSpacing, max(s.repeatCopies, 1)
+	var sent uint64
+	if counter != nil && busy > 0 {
+		sent = counter.bytesSentSoFar()
+	}
+	var fire func()
+	fire = func() {
+		left--
+		if counter != nil && busy > 0 && counter.bytesSentSoFar()-sent > busy {
+			return
+		}
+		s.mutex.Lock()
+		if s.shutdownErr != nil || s.resetErr != nil || s.completed || s.numOutstandingFrames == 0 && len(s.retransmissionQueue) == 0 {
+			s.mutex.Unlock()
+			return
+		}
+		c := wire.GetStreamFrame()
+		c.StreamID, c.Offset, c.DataLenPresent, c.Fin = s.streamID, 0, true, s.repeatFin
+		c.Data = c.Data[:len(s.repeatStart)]
+		copy(c.Data, s.repeatStart)
+		wasEmpty := len(s.retransmissionQueue) == 0 && len(s.repeatQueue) == 0
+		s.repeatQueue = append(s.repeatQueue, c)
+		s.mutex.Unlock()
+		if wasEmpty {
+			s.sender.onHasStreamRetransmission(s.streamID, s)
+		}
+		if left > 0 {
+			time.AfterFunc(spacing(), fire)
+		}
+	}
+	time.AfterFunc(spacing(), fire)
 }

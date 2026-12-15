@@ -11,7 +11,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// The speculative first flight (r18 cold connect, 实验性, off by default; SetSpeculativeFirstFlight).
+// The speculative first flight (r18 cold connect, built in, on by default: builtin.go; SetSpeculativeFirstFlight).
 //
 // A cold connect spends three round trips before the first byte of the device's first TCP connection: the QUIC
 // handshake; the CONNECT-UDP request with the probe and the WireGuard initiation; and that connection's TCP-TERM
@@ -70,6 +70,9 @@ type termSpec struct {
 	carrier *https3Carrier
 	// streams are the speculative streams whose answer has not been read: a refusal cancels them.
 	streams map[*http3.RequestStream]struct{}
+	// slot is the connection's second flight datagram, which a stream opened before it left waits for
+	// (flight_slot.go); nil without the browser flight.
+	slot *flightSlot
 }
 
 // earlyReady reports whether a tunnel with cfg may return from Open before its first carrier is authorized, and
@@ -85,7 +88,7 @@ type termSpec struct {
 func earlyReady(cfg Config, carriers []Carrier, coalescing bool) bool {
 	return tcpTermSpeculative.Load() && tcpTermOptimistic.Load() && cfg.HTTPS3 && cfg.TCPTermination &&
 		len(cfg.CertificatePin) != 0 &&
-		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && coalescing &&
+		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && !cfg.PQEarlyIfGranted && coalescing &&
 		len(carriers) > 0 && carriers[0] == CarrierHTTPS3
 }
 
@@ -106,7 +109,7 @@ func (t *tcpTerm) speculate(p *https3Pending) *termSpec {
 		return nil
 	}
 	spec := &termSpec{conn: connection, client: p.client, authorization: authorization,
-		path: cuventransport.ConnectUDPPathForKey(t.relayKey), streams: map[*http3.RequestStream]struct{}{}}
+		path: cuventransport.ConnectUDPPathForKey(t.relayKey), streams: map[*http3.RequestStream]struct{}{}, slot: p.slot}
 	if old := t.spec.Swap(spec); old != nil {
 		old.refuse() // an earlier attempt's connection (another address, a retried race)
 	}

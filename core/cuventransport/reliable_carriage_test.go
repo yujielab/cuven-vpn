@@ -2,13 +2,17 @@ package cuventransport
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 )
 
 // TestDatagramCapsuleRoundTrip: what a reliable sender writes is what every Solomon peer's capsule reader returns.
@@ -125,5 +129,42 @@ func TestRelayGrantsReliableCarriage(t *testing.T) {
 				t.Errorf("%s over %s: Cuven-Relay-X %q, want %q", test.name, carrier, got, want)
 			}
 		}
+	}
+}
+
+// TestReliableDownlinkIsPlainBBRv1 pins 高安全's download controller (lead, SGT 12/9; docs/research/solomon-loss2.md
+// §1): an rc session gets police.Wrap(solcc.BBRv1()), never the loss-compensating controller, also on a relay running
+// -trm-cc losstol; the lab arm SetReliableKeepController leaves the connection's controller alone.
+func TestReliableDownlinkIsPlainBBRv1(t *testing.T) {
+	oldSwitch, oldLT := trmSwitch, TrmLossTolerant
+	t.Cleanup(func() { trmSwitch, TrmLossTolerant = oldSwitch, oldLT; SetReliableKeepController(false) })
+	var installed congestion.Controller
+	trmSwitch = func(_ *quic.Conn, c congestion.Controller) error { installed = c; return nil }
+	conn := &quic.Conn{}
+	for _, lossTol := range []bool{false, true} {
+		TrmLossTolerant = func() bool { return lossTol }
+		installed = nil
+		h := &relayHub{counters: &RelayCounters{}}
+		if !h.applyReliableDownlink(conn, grant{bits: NegSetOf(NegRC)}) {
+			t.Fatalf("losstol relay %v: rc downlink not installed", lossTol)
+		}
+		inner := installed
+		if g, ok := installed.(interface{ Inner() congestion.Controller }); ok {
+			inner = g.Inner()
+		}
+		if _, lt := inner.(losstol.AmbientLossSetter); lt {
+			t.Errorf("losstol relay %v: rc downlink is the loss-compensating controller %T", lossTol, inner)
+		}
+		if got, want := fmt.Sprintf("%T", inner), fmt.Sprintf("%T", congestion.BBRv1()); got != want {
+			t.Errorf("losstol relay %v: rc downlink %s, want BBRv1 %s", lossTol, got, want)
+		}
+		if h.counters.CarrierCCBBR1.Load() != 1 {
+			t.Errorf("losstol relay %v: CarrierCCBBR1 %d, want 1", lossTol, h.counters.CarrierCCBBR1.Load())
+		}
+	}
+	SetReliableKeepController(true)
+	installed = nil
+	if (&relayHub{counters: &RelayCounters{}}).applyReliableDownlink(conn, grant{bits: NegSetOf(NegRC)}) || installed != nil {
+		t.Error("SetReliableKeepController: the controller was changed")
 	}
 }

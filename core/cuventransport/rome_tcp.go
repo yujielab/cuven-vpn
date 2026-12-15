@@ -119,6 +119,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		}
 		sess.tcp[fh.ID] = f
 		sess.mu.Unlock()
+		sess.flowOpened() // rome_quiet.go
 		go f.pump()
 	} else {
 		sess.mu.Lock()
@@ -148,11 +149,15 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 	}
 	if rc.carrier == romeQ {
 		str := w.(http3.HTTPStreamer).HTTPStream()
+		if fresh {
+			rc.flowCopy(str) // a new flow's start, twice more when armed (core/rome/flowcopy); not a resumed one's
+		}
 		if exp.On(romeCoalesceExp) {
 			str.SetDeferFrameHeaders(true) // coalesce-relay (rome_recover.go; quic-go patch 43)
 		}
 		romeReadAhead(str)
 		st.w, st.halfClose = str, true
+		st.pri = rc.budget.NewFlow(str.SetPriority) // interactive first (core/rome/sched); nil with sched off
 		st.end = func(reset bool) {
 			if reset {
 				str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
@@ -213,6 +218,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 // pipeH3 copies between the destination and the flow's HTTP/3 stream.
 func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, sess *romeSession) {
 	str := w.(http3.HTTPStreamer).HTTPStream()
+	rc.flowCopy(str) // the flow's start, twice more when armed (core/rome/flowcopy)
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
@@ -233,8 +239,9 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, 
 		abortTCP(conn) // the client reset its stream
 		str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 	}()
-	// destination to client
-	if _, err := copyBuffered(str, conn, sess.downlink); err == nil {
+	// destination to client, interactive first (core/rome/sched): this goroutine is the stream's only writer
+	down := romeSchedWriter{st: &romeFlowStream{pri: rc.budget.NewFlow(str.SetPriority)}, w: str}
+	if _, err := copyBuffered(down, conn, sess.downlink); err == nil {
 		_ = str.Close() // the destination's FIN; the client may still send (half-close)
 	} else {
 		// A reset, or the session ended: reset both directions, which also ends the copy above.

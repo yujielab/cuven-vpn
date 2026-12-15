@@ -32,6 +32,12 @@ type cuvenProbeCeiling struct {
 	// Cuven: patch 45. jitter spreads each capped interval uniformly over ceiling ± jitter; cur is the one in
 	// effect (the ceiling itself without jitter).
 	jitter, cur time.Duration
+	// Cuven: patch 46. split sends one probe per PTO and doubles every second PTO (cuven_probe_split.go).
+	split bool
+	// Cuven: patch 58. onHeard is the path's-return half alone (cuven_probe_heard.go): upstream's timer, untouched.
+	onHeard *atomic.Bool
+	// queued: a reactive probe (a packet heard, ProbeNow) is queued and not sent yet (patch 58).
+	queued bool
 }
 
 func (h *sentPacketHandler) SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool) {
@@ -47,6 +53,14 @@ func (h *sentPacketHandler) cuvenCapped(now monotime.Time) bool {
 // cuvenScaledPTO is getScaledPTO(true) for the application-data space.
 func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
 	c := &h.cuvenProbe
+	if c.ceiling <= 0 && c.split && h.ptoCount > 0 { // patch 46
+		if e := cuvenSplitExp(h.ptoCount); e < 16 {
+			if d := h.rttStats.PTO(true) << e; d > 0 && d < maxPTODuration {
+				return d
+			}
+		}
+		return maxPTODuration
+	}
 	if c.ceiling <= 0 {
 		return h.getScaledPTO(true)
 	}
@@ -76,7 +90,8 @@ func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
 func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
 	c := &h.cuvenProbe
 	if c.ceiling <= 0 {
-		return false
+		c.heard = false
+		return c.split // patch 46: one probe per PTO
 	}
 	if h.ptoCount == 1 || h.ptoCount != c.last+1 {
 		c.exp, c.since = h.ptoCount-1, now // a new run of PTOs (upstream's exponent so far)
@@ -94,13 +109,14 @@ func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
 // anything new has reset ptoCount by now.
 func (h *sentPacketHandler) cuvenHeardPacket(l protocol.EncryptionLevel) {
 	c := &h.cuvenProbe
-	if c.ceiling <= 0 || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
+	if c.ceiling <= 0 && !c.split && !c.reactive() || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
 		h.appDataPackets.numOutstanding == 0 {
 		return
 	}
 	c.heard = true
 	if h.numProbesToSend == 0 {
 		h.numProbesToSend = 1
+		c.queued = true // patch 58: SentPacket leaves the PTO alarm alone for it
 	}
 	h.ptoMode = SendPTOAppData
 }

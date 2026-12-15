@@ -13,7 +13,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// The browser answer (stealth cell, 实验性, off by default; cuven-wg-relay -browser-answer). The relay's half of the
+// The browser answer (stealth cell, built in, on by default; cuven-wg-relay -browser-answer=false turns it off). The relay's half of the
 // browser flight (wg browser_opening.go, CUVEN_BROWSER_FLIGHT=1). The decoy answers a browser's GET for its front
 // page with 2 datagrams after the handshake: one with the handshake's 1-RTT frames (HANDSHAKE_DONE, the ticket,
 // connection IDs, ACKs), sized by the relay's wire policy, then the front page's HEADERS and DATA (1097 B for the
@@ -139,7 +139,13 @@ func waitUntil(t time.Time) {
 	if d := time.Until(t) - 1500*time.Microsecond; d > 0 {
 		time.Sleep(d)
 	}
-	for time.Now().Before(t) {
+	// Bounded: a clock that does not advance while this spins (testing/synctest's) must not livelock it; in real
+	// time the wait ends long before 10000 rounds.
+	for spins := 0; time.Now().Before(t); spins++ {
+		if spins >= 10000 {
+			time.Sleep(time.Until(t))
+			return
+		}
 		runtime.Gosched()
 	}
 }

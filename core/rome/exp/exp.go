@@ -39,19 +39,39 @@ var builtin = map[string]string{
 	"cc-rttconfirm": "",
 	"cc-drain":      "",
 	"cc-lt-police":  "",
-	"cc-resume":     "",
-	// Recovery after an outage. recover-probe and recover-probe-relay are held: a fixed 200 ms probe series into
-	// an outage is a tell (docs/research/solomon-reconnect.md, "The tell").
+	// The loss-tolerant sender's loss book (R21, internal/cc/losstol lossbook.go): a spurious loss is refunded and
+	// an outage's rounds are not learned as random loss. Unit tests only, no lab row; cc-lossbook=off is the
+	// learning before it.
+	"cc-lossbook": "",
+	"cc-resume":   "",
+	// Recovery after an outage. probe-heard (R21, both ends; quic-go patch 58): the first packet heard while probe
+	// timeouts run is answered with one probe at once; the timer stays quic-go's. Unit tests only, no lab row.
+	"probe-heard":      "",
 	"recover-keep":     "",
 	"recover-fresh":    "",
 	"recover-retry":    "",
 	"recover-redial":   "",
 	"recover-return-q": "",
+	// A cold start that carrier T won goes back to Q too once QUIC is shown to work, and the race's head start
+	// covers one lost Initial (romeclient, R21). Unit tests with fake dialers only; no lab row.
+	"cold-return-q": "",
+	// The race's losing Q connection is kept for that return instead of closed and dialed again (romeclient, R21):
+	// no second QUIC handshake. Unit tests with fake dialers only; no lab row.
+	"cold-keep-q": "",
 	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
 	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
-	"ackdec":          "",
-	"ackdec-loss":     "",
-	"udpfec":          "",
+	"ackdec":      "",
+	"ackdec-loss": "",
+	"udpfec":      "",
+	// udpfec's sparse real-time repair (R21; cuventransport/fec_sparse.go, both ends): on a lossy path every
+	// source of a slow flow (at most 600 packets a second) is followed by one repair, at most 4 Mbit/s of them.
+	// Synthetic-clock unit tests only; no lab row.
+	"udpfec-sparse": "",
+	// Tail repair (R21, both ends; cuventransport/rome_tailrepair.go, quic-go patch 40): on a path where the
+	// loss-tolerant sender has learned random loss, a flight's last packet is sent once more, within a budget of
+	// min(2 × the learned loss, 20 %) of the bytes; nothing on a clean path or under a policer hold. Unit tests
+	// only; no lab row.
+	"tail-repair":     "",
 	"coalesce":        "",
 	"coalesce-relay":  "",
 	"ack-every":       "256",
@@ -60,7 +80,25 @@ var builtin = map[string]string{
 	"readahead-relay":  "",
 	"inline-relay":     "",
 	"sendinline-relay": "",
-	"rwin":             "6144",
+	"bulkread-relay":   "",
+	// The relay process's GC target (rome-cpu2): GOGC 50, process-wide; Cuven Solomon's relay cost was measured
+	// with it and is unchanged (rome-builtin.md).
+	"gc-relay": "50",
+	"rwin":     "6144",
+	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
+	// its packets settle on one datagram each (internal/pmtufit; relay and client).
+	"fit": "",
+	// Flow scheduling on carrier Q, both ends (core/rome/sched): a flow's first bytes leave ahead of bulk, with a
+	// credit that keeps the bulk class's share. Inside the encryption: packets, sizes and pacing are unchanged.
+	// An exception to this table's criterion: built in on the owner's R20 order with in-process emulation as its
+	// only evidence (rometest TestRomeSchedShortFlowAheadOfBulk); no paired lab row exists yet.
+	"sched": "",
+	// Flow-start copies on carrier Q, both ends (core/rome/flowcopy): a new TCP flow's first 1200 B are sent twice
+	// more, 8 to 15 ms apart, only after the handshake and only while the connection declared a loss in the last
+	// 30 s. Built in on the owner's R21 order; the evidence is Cuven Solomon's same mechanism in process (80 ms,
+	// 10 % loss, n=200: 135 → 94 ms to the first byte), not a Rome lab row. A tell on lossy paths only.
+	"flowcopy":       "",
+	"flowcopy-relay": "",
 }
 
 var current atomic.Pointer[map[string]string]
