@@ -74,3 +74,25 @@ func init() {
 		},
 	})
 }
+
+// -quic-probe-heard (R20, quic-go patch 58; built in, on by default): an authorized Cuven Solomon session's QUIC
+// connection answers the first packet heard from a client that had gone silent with one probe at once
+// (cuventransport.HTTPS3Options.ProbeOnHeard). The probe timer and its backoff stay quic-go's, so a client that is
+// silent (a flow blackholed both ways) is probed exactly as without the flag. An observer who drops only relay →
+// client while the client keeps sending does see the difference: one probe at once per PTO interval. The
+// client's half is built in too (core/wg probeOnHeard), and adds one probe on an OS path event.
+var relayProbeHeard bool
+
+func init() {
+	registerRelayExtension(relayExtension{
+		name: "quic-probe-heard",
+		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
+			on := fs.Bool("quic-probe-heard", true,
+				"with -https3: answer the first packet heard from a silent Solomon client with one QUIC probe at once; the probe timer is unchanged (quic-go patch 58)")
+			return func(_ *cuventransport.Negotiation, _ bool) error {
+				relayProbeHeard = *on
+				return nil
+			}
+		},
+	})
+}

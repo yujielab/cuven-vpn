@@ -74,3 +74,17 @@ func TestReassemblerRefusesAndEvicts(t *testing.T) {
 		t.Fatal("an evicted payload completed")
 	}
 }
+
+func BenchmarkReassembleUDP(b *testing.B) {
+	pieces := Fragments(make([]byte, 1400), 1, 1200)
+	var r Reassembler
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := r.Add(pieces[0][1:]); err != nil {
+			b.Fatal(err)
+		}
+		if whole, err := r.Add(pieces[1][1:]); err != nil || len(whole) != 1400 {
+			b.Fatalf("got %d bytes, %v", len(whole), err)
+		}
+	}
+}

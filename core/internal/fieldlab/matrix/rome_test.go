@@ -72,7 +72,7 @@ func TestParseRome(t *testing.T) {
 	}
 }
 
-// scripts/lab/final.sh's rows parse: Rome-all with every switch on its list, today's Rome, the socks step's lab-client
+// scripts/lab/final.sh's rows parse: Rome-held with its held switches, today's Rome, the socks step's lab-client
 // row, and "Solomon all" and "Solomon 标准" (a switch list given in the environment, as the lead fills it).
 func TestRomeFinalRows(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "scripts", "lab", "final.sh")
@@ -130,11 +130,14 @@ func TestRomeFinalRows(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows %q: %d, %v", spec, len(rows), err)
 	}
-	all, today := rows[0].(romelab.Rome), rows[1].(romelab.Rome)
-	if all.Name() != "Rome-all" || !all.Reference() || all.RomeCC != "losstol" || !slices.Contains(all.ClientExp, "up-cc=losstol") ||
-		slices.Contains(all.RelayExp, "up-cc=losstol") || !slices.Contains(all.RelayExp, "nofullpad") || slices.Contains(all.ClientExp, "nofullpad") ||
-		!slices.Contains(all.ClientExp, "pipeline") || !slices.Contains(all.RelayExp, "pipeline") {
-		t.Errorf("Rome-all: %+v", all)
+	held, today := rows[0].(romelab.Rome), rows[1].(romelab.Rome)
+	// Rome-held prices only the HELD switches (R21: nofullpad on the relay, procs=1 on the client). losstol, up-cc
+	// and pipeline are built-in protocol defaults now, so they are not on the held list; gc-relay and recover-probe
+	// left it too (G3-5, G3-9).
+	if held.Name() != "Rome-held" || !held.Reference() ||
+		!slices.Contains(held.RelayExp, "nofullpad") || slices.Contains(held.ClientExp, "nofullpad") ||
+		!slices.Contains(held.ClientExp, "procs=1") || slices.Contains(held.RelayExp, "procs=1") {
+		t.Errorf("Rome-held: %+v", held)
 	}
 	if today.Name() != "Rome" || today.Reference() || len(today.ClientExp)+len(today.RelayExp) != 0 {
 		t.Errorf("Rome: %+v", today)

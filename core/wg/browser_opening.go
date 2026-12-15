@@ -73,6 +73,9 @@ func chromiumGETSize() int { return chromiumGETSizes[mrand.IntN(len(chromiumGETS
 // the top decile is cut at 2 ms, so a long tail never delays the tunnel).
 var chromiumGETGaps = [...]int{14, 294, 357, 390, 453, 516, 570, 691, 824, 1042, 2000}
 
+// browserGETGap draws the time from the Finished's datagram to the GET-sized one; tests replace it.
+var browserGETGap = func() time.Duration { return drawGap(chromiumGETGaps[:]) }
+
 // drawGap draws a gap from deciles.
 func drawGap(deciles []int) time.Duration {
 	i := mrand.IntN(len(deciles) - 1)
@@ -86,7 +89,7 @@ const yieldSpins = 10000
 // sendBrowserGET sends the flight's second datagram: a Chromium GET-sized PING, a Chromium-like gap after the
 // released Finished's datagram (patch 55's PadPing). It runs on its own goroutine, so nothing waits for it.
 func sendBrowserGET(conn interface{ PadPing(int) }) {
-	due := time.Now().Add(drawGap(chromiumGETGaps[:]))
+	due := time.Now().Add(browserGETGap())
 	// The timer's slack here is about a millisecond: sleep all but the last 1.5 ms, then yield until due, so
 	// sub-millisecond gaps keep their size. Once per connection.
 	if d := time.Until(due) - 1500*time.Microsecond; d > 0 {

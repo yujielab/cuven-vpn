@@ -722,10 +722,14 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).text(tunnelRunning: false, time: "t"),
                        "启动失败：无法连接 VPN 服务器，请检查地址、凭据和服务端配置。（代码 3）· t")
         // The connection card's reason when iOS reports none: recent records only, never a success.
-        XCTAssertEqual(starting.cardText(now: at + 60), "启动时被 iOS 结束，隧道扩展未能报告原因（超时、崩溃或内存不足）。")
+        XCTAssertEqual(starting.cardText(now: at + 60), "iOS 在连接时结束了 VPN。请重试。")
         XCTAssertNil(starting.cardText(now: at + 3600), "an old record says nothing about this failure")
-        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 9, at: at).cardText(now: at), "隧道扩展读不到钥匙串中的连接密钥。")
-        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).cardText(now: at), "iOS 停止了隧道（应用更新）。")
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 9, at: at).cardText(now: at),
+                       "读不到连接密钥。请在「其它 › 关于 › 诊断」查看原因。")
+        // 主屏幕's words are plain and say what to do; 诊断 keeps the technical text for the same code.
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).cardText(now: at),
+                       "连不上服务器。请检查网络，或联系服务器管理员。")
+        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).cardText(now: at), "iOS 停止了 VPN（应用更新）。")
         XCTAssertNil(LastStopRecord(event: .connected, at: at).cardText(now: at))
         XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).text(tunnelRunning: false, time: "t"),
                        "已停止（应用更新）· t")
@@ -787,7 +791,7 @@ final class DiagnosticsTests: XCTestCase {
         let document = DiagnosticsDocument.make(f)
         XCTAssertEqual(document.verdict, .reSignedConnected)
         XCTAssertEqual(document.verdict.rule, 9)
-        XCTAssertEqual(document.verdict.line, "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；监控、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。")
+        XCTAssertEqual(document.verdict.line, "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；连接详情、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。")
         XCTAssertEqual(row(document, 2, "ping")?.value, "经统计中转")
         XCTAssertEqual(row(document, 2, "ping")?.mark, .pass)
         XCTAssertEqual(row(document, 2, ProviderMessageKind.stats.title)?.value, "经统计中转")

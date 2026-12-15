@@ -57,6 +57,7 @@ type Stream struct {
 	missingHeader bool // set until the response header was written: DATA frames can't be written before it
 
 	deferHeaders bool // Cuven: patch 43 (SetDeferFrameHeaders)
+	keptPayload  bool // Cuven: patch 56: the current Write is WriteKept
 }
 
 func newStream(
@@ -342,7 +343,7 @@ func (s *Stream) continueDataFrame(b []byte) (int, error) {
 		}
 		s.frameHeader = s.frameHeader[:0]
 	}
-	n, err := s.writeUnframed(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
+	n, err := s.writePayload(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
 	s.bytesUnwrittenInFrame -= uint64(n)
 	return n, err
 }
@@ -487,6 +488,8 @@ type RequestStream struct {
 	requestedGzip bool
 	isConnect     bool
 	isHead        bool
+
+	deferRequestHeader bool // Cuven: patch 60 (SetDeferRequestHeader)
 }
 
 func newRequestStream(
@@ -620,6 +623,9 @@ func (s *RequestStream) SetRepeat(below int, spacing func() time.Duration, busy 
 // Cuven: patch 38. SetRepeatCopies is [quic.SendStream.SetRepeatCopies] on the request stream.
 func (s *RequestStream) SetRepeatCopies(n int) { s.str.QUICStream().SetRepeatCopies(n) }
 
+// Cuven: patch 38. SetRepeatWhole is [quic.SendStream.SetRepeatWhole] on the request stream.
+func (s *RequestStream) SetRepeatWhole(on bool) { s.str.QUICStream().SetRepeatWhole(on) }
+
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).
 //
 // It is only possible if HTTP Datagram support was enabled using [Transport.EnableDatagrams].
@@ -668,7 +674,11 @@ func (s *RequestStream) sendRequestHeader(req *http.Request) error {
 	if !isExtendedConnectRequest(req) {
 		s.conn.RejectDatagrams(s.StreamID())
 	}
-	return maybeReplaceError(s.requestWriter.WriteRequestHeader(s.str.datagramStream, req, s.requestedGzip, s.str.StreamID(), s.str.qlogger))
+	var wr io.Writer = s.str.datagramStream
+	if d, ok := s.str.datagramStream.(interface{ WriteDeferred([]byte) (int, error) }); ok && s.deferRequestHeader {
+		wr = deferredWriter{d} // Cuven: patch 60. The HEADERS frame waits for the first data, or QueueDeferred.
+	}
+	return maybeReplaceError(s.requestWriter.WriteRequestHeader(wr, req, s.requestedGzip, s.str.StreamID(), s.str.qlogger))
 }
 
 // sendRequestTrailer sends request trailers to the stream.

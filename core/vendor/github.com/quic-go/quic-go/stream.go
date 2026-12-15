@@ -168,6 +168,12 @@ func (s *Stream) SetRepeat(below int, spacing func() time.Duration, busy int) {
 // SetRepeatCopies is [SendStream.SetRepeatCopies] (Cuven: patch 38).
 func (s *Stream) SetRepeatCopies(n int) { s.sendStr.SetRepeatCopies(n) }
 
+// SetRepeatWhole is [SendStream.SetRepeatWhole] (Cuven: patch 38).
+func (s *Stream) SetRepeatWhole(on bool) { s.sendStr.SetRepeatWhole(on) }
+
+// WriteKept is [SendStream.WriteKept] (Cuven: patch 56).
+func (s *Stream) WriteKept(p []byte) (int, error) { return s.sendStr.WriteKept(p) }
+
 // WriteDeferred queues p without waking the sender (Cuven: patch 43). See [SendStream.WriteDeferred].
 func (s *Stream) WriteDeferred(p []byte) (int, error) {
 	return s.sendStr.WriteDeferred(p)

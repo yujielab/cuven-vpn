@@ -56,10 +56,17 @@ func SetTCPTermOptimistic(on bool) { tcpTermOptimistic.Store(on) }
 // tcpTermEarlyWindow is SetTCPTermEarlyWindow's switch.
 var tcpTermEarlyWindow atomic.Bool
 
-// SetTCPTermEarlyWindow (r18 proposal, off by default) makes an optimistic open raise the stream's receive window
-// right after the CONNECT request instead of after the relay's 200: the relay may then send more than the initial
-// 64 KiB in the stream's first round trip (a document over 64 KiB otherwise waits one more). The connection's
-// window bounds the total as before, and the relay is the pinned, authorized one either way.
+// SetTCPTermEarlyWindow (built in, on by default: builtin.go "early-window") makes an optimistic open raise the
+// stream's receive window right after the CONNECT request instead of after the relay's 200: the relay may then send
+// more than the initial 64 KiB in the stream's first round trip (a response over 64 KiB otherwise waits one more:
+// 80 to 300 ms on the matrix's paths). The connection's window bounds the total as before (quicConnectionWindow),
+// so the memory a relay can make the device hold is unchanged. An ordinary open is on a carrier the relay has
+// already authorized. A speculative open (tcpterm_speculative.go) is not: its stream, and with the switch its raise,
+// leave on a connection whose CONNECT-UDP request is still unanswered, to a server authenticated by its pin but
+// not yet shown to hold the relay key; the raise (MAX_STREAM_DATA and MAX_DATA) then leaves before the 200 that
+// the CONNECT-UDP stream's own raise waits for (https3.go). It adds nothing a watcher of that flight does not
+// already have from the speculative CONNECT beside it. On the wire only the moment those frames leave changes,
+// inside 1-RTT packets. Argued from the flow-control arithmetic and covered by tests; no lab figure of its own.
 func SetTCPTermEarlyWindow(on bool) { tcpTermEarlyWindow.Store(on) }
 
 // tcpTermOptimisticHold is how long a 503 turns the optimistic open off.
@@ -254,6 +261,9 @@ func (t *tcpTerm) route(packet []byte) bool {
 		t.mu.Unlock()
 		return false
 	}
+	if flow != nil || syn {
+		t.wakeForFlow() // term_activity.go: a new connection, or a packet of a terminated one, ends a hibernation
+	}
 	if flow == nil {
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
@@ -373,25 +383,43 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
 		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
-	err = stream.SendRequestHeader((&http.Request{
-		Method: http.MethodConnect,
-		Host:   address,
-		URL:    &url.URL{Host: address},
-		Header: header,
-	}).WithContext(ctx))
+	send := func() error {
+		return stream.SendRequestHeader((&http.Request{
+			Method: http.MethodConnect,
+			Host:   address,
+			URL:    &url.URL{Host: address},
+			Header: header,
+		}).WithContext(ctx))
+	}
+	// A speculative stream opened before the flight's second datagram has left waits for it (flight_slot.go): its
+	// HEADERS are queued, and they and its window raise leave with the device's first bytes or in the GET's slot.
+	var slot *flightSlot
+	waiting := false
+	if spec != nil && specShape.Load() {
+		slot = spec.slot
+		waiting, err = slot.open(stream, tcpTermEarlyWindow.Load(), send)
+	}
+	if !waiting {
+		err = send()
+	}
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
-	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; off by default)
+	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; built in)
 	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
-		if tcpTermEarlyWindow.Load() {
+		if tcpTermEarlyWindow.Load() && !waiting { // a waiting stream's raise is the slot's to issue
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		if waiting {
+			conn.first = slot.take
+		}
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		if spec != nil && !spec.track(stream) {
 			// Refused between the check and the open: the flow is reset like the other speculative ones.
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -436,6 +464,8 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		t.opened(key)
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
@@ -551,8 +581,16 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// first, when set, runs once before the first write: a stream waiting for the flight's slot takes it
+	// (flight_slot.go).
+	first     func()
+	firstOnce sync.Once
 	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
 	sent func()
+	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
+	active func()
+	// inner, when set, is told of payload read or written (term_activity.go: the tunnel is not idle).
+	inner func()
 }
 
 func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
@@ -568,9 +606,15 @@ func (c *termConn) Read(b []byte) (int, error) {
 			return 0, c.awaitErr
 		}
 	}
+	if c.active != nil {
+		c.active() // throttle_fast.go: a download arms the throttle controller's window
+	}
 	n, err := c.stream.Read(b)
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
+	}
+	if n > 0 && c.inner != nil {
+		c.inner()
 	}
 	return n, err
 }
@@ -578,6 +622,15 @@ func (c *termConn) Read(b []byte) (int, error) {
 func (c *termConn) Write(b []byte) (int, error) {
 	if c.sent != nil {
 		c.sent() // outage_recover.go: term-watch
+	}
+	if c.active != nil {
+		c.active() // throttle_fast.go
+	}
+	if len(b) > 0 && c.inner != nil {
+		c.inner()
+	}
+	if c.first != nil {
+		c.firstOnce.Do(c.first)
 	}
 	return c.stream.Write(b)
 }

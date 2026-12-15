@@ -117,6 +117,15 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 		hex.EncodeToString(psk), clientInner)); err != nil {
 		return nil, err
 	}
+	// The server's peer holds the queues whose finalizers would run outside the bubble once Close drops it
+	// (keptStacks's note); keep it with the stack.
+	var clientPub device.NoisePublicKey
+	copy(clientPub[:], clientKey.PublicKey().Bytes())
+	if p := s.server.LookupPeer(clientPub); p != nil {
+		keptMu.Lock()
+		keptPeers = append(keptPeers, p)
+		keptMu.Unlock()
+	}
 	if err := s.server.Up(); err != nil {
 		return nil, err
 	}
@@ -214,6 +223,7 @@ func (s *Stack) Close() {
 var (
 	keptMu     sync.Mutex
 	keptStacks []*Stack
+	keptPeers  []*device.Peer // the server's peers: Close drops them from the kept device
 )
 
 // upstream is the relay's in-memory link to the WireGuard server: every relay session dials its own pair; the

@@ -4,7 +4,7 @@ import SwiftUI
 // 22 pt continuous radius, a hairline and a very soft shadow, grey inner panels, near-black text
 // and a single blue accent. These tokens sit next to `CuvenColor`, `Space`, `Radius` and `Motion`
 // and are all prefixed `panel` (or live in `Panel*` enums), so they never collide with the legacy
-// tokens or with the speed test's own (`speed*`, `SpeedMotion`).
+// tokens.
 //
 // VISUAL11 names → tokens here: accentBlue → panelAccent, accentBlueText → panelAccentText,
 // accentBlueTint → panelAccentTint (its text → panelAccentTintText), changedDot → panelChangedDot,

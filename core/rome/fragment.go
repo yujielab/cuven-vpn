@@ -1,6 +1,7 @@
 package rome
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 
@@ -117,10 +118,7 @@ func (r *Reassembler) Add(b []byte) ([]byte, error) {
 	if s.have != 1<<count-1 {
 		return nil, nil
 	}
-	var out []byte
-	for i := range count {
-		out = append(out, s.parts[i]...)
-	}
+	out := bytes.Join(s.parts[:count], nil)
 	r.free(s)
 	return out, nil
 }

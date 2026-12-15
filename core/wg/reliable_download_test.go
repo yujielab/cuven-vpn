@@ -77,3 +77,29 @@ func TestReliableDownloadAsks(t *testing.T) {
 		t.Error("ReliableDownload did not ask rc")
 	}
 }
+
+// A 高安全 client rotates its key in the carrier before the handshake.
+// A relay that offers rotation but predates rc must keep doing so.
+func TestReliableDownloadWithKeyRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer cuventransport.NegSet
+	}{
+		{"with rc", pqBoth.With(cuventransport.NegRC)},
+		{"older relay", pqBoth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := startPQEnvWith(t, tc.offer)
+			cfg := env.cfg
+			cfg.Carriers = []Carrier{CarrierHTTPS3}
+			cfg.PQEarlyIfGranted, cfg.PQInCarrierOnly, cfg.ReliableDownload = true, true, true
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			client := itestOpen(t, ctx, cfg, itestHealth())
+			if !client.PostQuantumRotated() || client.RelayGranted().Has(cuventransport.NegRC) != tc.offer.Has(cuventransport.NegRC) {
+				t.Fatalf("rotated %v, granted %v, offer %v", client.PostQuantumRotated(), client.RelayGranted(), tc.offer)
+			}
+			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+		})
+	}
+}

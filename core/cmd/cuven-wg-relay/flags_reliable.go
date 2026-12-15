@@ -10,19 +10,18 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// The relay flag of R18 reliable carriage (a PROPOSAL, 实验性, off by default; cuventransport/reliable_carriage.go):
-// -reliable-carriage=on offers NEG rc and ord. A session that asks for rc gets its downlink as capsules on the request
-// stream; one that asks for ord (with fec) gets LOSSY-1 with ordered release (cuventransport/fec_order.go). Both send
-// under the loss-tolerant controller (-trm-cc). The relay still carries only WireGuard ciphertext, so the
-// position may be asked in 高安全模式. "all" is the lab form: every HTTPS/3 session's downlink goes as capsules, asked
-// or not (with -quic-cc bbr1 for the controller); never for production.
+// Offer reliable download (NEG rc, 高安全) and gated reliable carriage (NEG rcg, 智能: gated_carriage.go) on HTTPS/3.
+// The installer inherits this default with -https3.
+// Preserve the explicit "on" and "all" modes for lab runs with ordered repair (NEG ord, still experimental).
 func init() {
 	registerRelayExtension(relayExtension{
 		name: "reliable",
-		bits: []cuventransport.NegBit{cuventransport.NegRC, cuventransport.NegOrd},
+		bits: []cuventransport.NegBit{cuventransport.NegRC, cuventransport.NegOrd, cuventransport.NegRCG},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			mode := fs.String("reliable-carriage", "off",
-				"with -https3, experimental: off, on (offer NEG rc: a session that asks gets its downlink as capsules on the reliable request stream under the loss-tolerant controller) or all (lab: every session, unasked)")
+			mode := fs.String("reliable-carriage", "auto",
+				"auto (with -https3, offer reliable download on the request stream under BBRv1 to clients asking for rc, "+
+					"and gated reliable carriage to clients asking for rcg: the stream only while the download is lossy and its sender backlogged), "+
+					"off, on (also offer experimental ordered repair) or all (lab: force reliable download for every session)")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per session
 					cuventransport.SetLabReliableDebug(p)
@@ -35,16 +34,21 @@ func init() {
 				}
 				switch *mode {
 				case "off", "":
-					return nil
+				case "auto":
+					if https {
+						n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegRCG)
+					}
 				case "on", "all":
 					if !https {
 						return errors.New("-reliable-carriage requires -https3")
 					}
-					n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegOrd)
-					cuventransport.SetReliableCarriageAll(*mode == "all")
-					return nil
+					n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegOrd).With(cuventransport.NegRCG)
+				default:
+					return fmt.Errorf("-reliable-carriage: %q is not auto, off, on or all", *mode)
 				}
-				return fmt.Errorf("-reliable-carriage: %q is not off, on or all", *mode)
+				// A subsequent configuration must clear a previous lab override.
+				cuventransport.SetReliableCarriageAll(*mode == "all")
+				return nil
 			}
 		},
 	})

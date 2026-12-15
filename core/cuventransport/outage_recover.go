@@ -16,9 +16,9 @@ import (
 // Why the relay needs it: during an outage the relay keeps sending (downstream cover, a download's data) until its
 // congestion window is full of lost packets; once the path is back it can send nothing more until a probe is
 // acknowledged, and quic-go's next probe after 10 s of silence is seconds away. Every other connection of the
-// listener (visitors, the decoy, probers, a Rome session without recover-probe-relay) keeps quic-go's backoff: the
-// ceiling is configured for the listener and armed per connection once the session is authorized. With Rome's
-// recover-probe-relay on as well, the listener's ceiling is this one.
+// listener (visitors, the decoy, probers, Rome sessions) keeps quic-go's backoff: the ceiling is configured for the
+// listener and armed per connection once the session is authorized. (Rome's own ceiling, recover-probe-relay, was
+// removed in R21; a Rome session's connection is armed for the reactive probe only, rome_recover.go.)
 const solomonProbeWindow = 15 * time.Second
 
 // solomonProbeDemand arms (on) or disarms one connection's ceiling; nothing unless the listener has one.
@@ -66,4 +66,19 @@ func (c *coverSilence) silent(stats quic.ConnectionStats, now time.Time) bool {
 	}
 	return 2*(stats.BytesSent-c.sent.Load()) >= stats.CongestionWindow ||
 		now.Sub(time.Unix(0, c.at.Load())) > max(3*stats.SmoothedRTT, coverSilenceFloor)
+}
+
+// solomonProbeOnHeard arms the reactive probe (quic-go patch 58; cuven-wg-relay -quic-probe-heard, on by default) on
+// the connection of an authorized Cuven Solomon session: the first 1-RTT packet heard from the client while this
+// side's PTOs run is answered with one probe at once, instead of at the backed-off timer. Unlike the probe ceiling
+// it leaves the timer alone: a client that is silent (a flow blackholed both ways) is probed at quic-go's times and
+// in quic-go's number. It is not invisible: an active observer who drops only relay → client while the client keeps
+// sending sees this relay answer with one probe per PTO interval at once, where stock quic-go waits for its timer
+// (README 仍可被观察的信息). Every other connection of the listener (visitors, the decoy, probers) stays as
+// upstream: the listener's Config.ProbeOnHeard is false and only this call, and Rome's for an admitted Rome
+// session (romeProbeOnHeard, rome_recover.go), arm a connection.
+func solomonProbeOnHeard(conn *quic.Conn, enabled bool) {
+	if conn != nil && enabled {
+		conn.SetProbeOnHeard(true)
+	}
 }

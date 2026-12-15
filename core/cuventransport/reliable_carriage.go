@@ -16,18 +16,10 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
-// R18 robustness, a PROPOSAL behind a switch (default off): reliable carriage ("稳固承载") on the HTTPS/3 carrier.
-//
-// 高安全模式 keeps every inner packet inside WireGuard, so the relay never terminates TCP (no trm). On a lossy path
-// every carrier loss is then an inner TCP loss and the inner TCP collapses (final matrix, 3 % loss: 0.68 Mbit/s
-// against Hysteria 2's 18.5). Reliable carriage sends the session's envelopes as DATAGRAM capsules on the CONNECT-UDP
-// request stream (RFC 9297 §3.5: the fallback every Solomon client and relay already implements) instead of QUIC
-// DATAGRAM frames, under a loss-tolerant outer controller. QUIC then recovers carrier loss itself; the inner TCP
-// sees delay, never loss, and the relay still sees only WireGuard ciphertext. No wire format changes: an old peer
-// reads capsules today.
-//
-// The cost is head-of-line blocking on the one stream (a lost packet delays what follows it by about one RTT), so it
-// is meant for paths with measured loss; see docs/research/R18-robustness.md for the measurements and the tells.
+// 高安全's reliable download (NegRC, docs/research/solomon-loss2.md §1). The relay sends downstream
+// WireGuard ciphertext as DATAGRAM capsules on the CONNECT-UDP request stream (RFC 9297 §3.5). QUIC recovers
+// carrier loss, so inner TCP sees fewer losses. A missing packet holds up everything behind it on the stream,
+// including real-time UDP. Uploads keep their normal DATAGRAM path unless the lab requests otherwise.
 
 // reliableAll is the lab switch of the relay (cuven-wg-relay -reliable-carriage=all): every HTTPS/3 session's
 // downlink goes as capsules, asked for or not. Never set in production; the negotiated form is NegRC.

@@ -69,7 +69,7 @@ func self() string {
 // namespace default), and waits until it listens.
 func StartOrigin(b *Bridge, sender string) (stop func(), err error) {
 	cmd := b.Command(b.ServerNS, self())
-	cmd.Env = append(CleanEnv(), roleEnv+"=origin", "FIELDLAB_SPEED_SENDER="+sender)
+	cmd.Env = append(append(CleanEnv(), h3Env()...), roleEnv+"=origin", "FIELDLAB_SPEED_SENDER="+sender)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	defer cancel()
 	args := NamespaceArgs(b.ClientNS, self())
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env = append(CleanEnv(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
+	cmd.Env = append(append(CleanEnv(), h3Env()...), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

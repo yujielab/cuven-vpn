@@ -91,6 +91,8 @@ func reconnectQuantiles(samples []time.Duration) (p50, p95, worst time.Duration,
 func reconnectSpeedCase(t *testing.T, c string) time.Duration {
 	env := newTestEnv(t, true, 0)
 	cfg := env.cfg
+	rekey := strings.HasSuffix(c, "-rekey")
+	c = strings.TrimSuffix(c, "-rekey")
 	var proxy *cutProxy
 	if c != "restart" {
 		proxy = startCutProxy(t, env.cfg.Endpoint)
@@ -108,8 +110,6 @@ func reconnectSpeedCase(t *testing.T, c string) time.Duration {
 	for range 5 {
 		assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 600)
 	}
-	rekey := strings.HasSuffix(c, "-rekey")
-	c = strings.TrimSuffix(c, "-rekey")
 	var peer *device.Peer
 	if rekey {
 		public, err := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)

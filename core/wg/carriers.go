@@ -177,7 +177,11 @@ type carrierManager struct {
 	dial      carrierDialers
 	caches    *SessionCaches
 	health    healthConfig
-	obf       *clientObfuscation
+	// fast are the fast throttle path's parameters (throttle_fast.go).
+	fast fastParams
+	// fastOverride turns the fast path on for this manager alone (tests).
+	fastOverride bool
+	obf          *clientObfuscation
 	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
 	// its grant memory.
 	opening *openingScheduler
@@ -211,7 +215,9 @@ type carrierManager struct {
 	rescues atomic.Int64
 	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
 	pathDebounced atomic.Int64
-	fallbacks     atomic.Int64
+	// pathProbes counts the path events passed to the carrier as a probe request (outage_recover.go probePathEvent).
+	pathProbes atomic.Int64
+	fallbacks  atomic.Int64
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
@@ -300,6 +306,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
+		fast:         fastDefaults,
 	}
 	m.pref.ch = make(chan struct{}, 1)
 	m.hib.wakeCh = make(chan struct{}, 1)
@@ -678,6 +685,14 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead(), copied)
 			}
 		}
+		if cuventransport.ReliableUnpadded() && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() {
+			// R21 loss-8, held (cuventransport/reliable_unpadded.go, off by default): on a backlogged reliable
+			// stream the packets are full whatever the envelope's padding, so it is sealed at its own size. Only a
+			// carrier whose upload goes as capsules reports a backlog: the lab's reliable-carriage switch.
+			if b, ok := ac.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
+				limit = len(payload) + ac.codec.Overhead()
+			}
+		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 		if err != nil {
 			return 0, 0, err
@@ -713,6 +728,10 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int, copied bool) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
+	censusSend(censusEnvelope(kind, payload))
+	if kind == cuventransport.Data && isWireGuardKeepalive(payload) {
+		m.idle.noteBeat() // idle.go: what refreshes with the keepalive
+	}
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()
@@ -727,6 +746,25 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		post(m.throttle)
 	}
 	return wire, framing, nil
+}
+
+// censusEnvelope names an envelope for the idle-send census (census_sim.go).
+func censusEnvelope(kind cuventransport.Kind, payload []byte) string {
+	switch {
+	case kind == cuventransport.Probe:
+		return "probe"
+	case kind == cuventransport.ProbeAck:
+		return "probe-ack"
+	case kind != cuventransport.Data:
+		return "envelope-other"
+	case isWireGuardKeepalive(payload):
+		return "wg-keepalive"
+	case isWireGuardTransportData(payload):
+		return "wg-data"
+	case isWireGuardInitiation(payload):
+		return "wg-handshake"
+	}
+	return "wg-other"
 }
 
 // isWireGuardTransportData reports a WireGuard transport message with content
@@ -1070,6 +1108,14 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	m.watchdog.Resume()
 	if !m.reachable(h) {
 		return false
+	}
+	// outage_recover.go: one probe when the OS says the path may be back or new, not on every update. A hint that
+	// only changed cost or family flags (constrained, expensive, IPv6 appearing) says nothing about the path, and
+	// answering each with a packet would let whoever can cause such updates draw probes. The previous hint counts
+	// when it was unavailable: unavailable hints are stored above, so a Wi-Fi that returns after an outage has the
+	// old interface and network names and would otherwise look unchanged.
+	if known && (!old.Available || !old.SameInterface(h) || old.Network != h.Network) {
+		m.probePathEvent()
 	}
 	if known && old.SameInterface(h) {
 		if old.Network != h.Network {

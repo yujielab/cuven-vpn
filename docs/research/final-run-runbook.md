@@ -29,11 +29,11 @@ Run these on one lab host at `<SHA>`, as root, before any host starts:
 ## 1. Before you start (lead)
 
 1. **Fix the commit.** Choose the final commit on `solomon`; call it `<SHA>`. The switch lists must be final in it:
-   `ROME_ALL_SWITCHES`, `SOLOMON_ALL_SWITCHES`, `EXTRA_ROWS` and `STANDALONE`. On that commit, `scripts/lab/final.sh
+   `ROME_HELD_SWITCHES`, `SOLOMON_ALL_SWITCHES`, `EXTRA_ROWS` and `STANDALONE`. On that commit, `scripts/lab/final.sh
    check` must exit 0, and every standalone script must show as present.
 2. **Choose N and print the plan.** Run `scripts/lab/final.sh plan N` on `<SHA>`, with the same `FINAL_ROWS` and
    other variables the hosts will use. Each `host K` line is that host's command line.
-   - The estimate is about 68 h with all rows (about 54 h with `FINAL_ROWS="rome-all solomon-all"`). That makes
+   - The estimate is about 68 h with all rows (about 54 h with `FINAL_ROWS="rome-held solomon-all"`). That makes
      about 17–19 h per host at N=4, and 11–14 h at N=6.
 3. **Start N fresh sessions.** Use the same environment and machine type for each, one per host, with the push
    branch `final-run/h<K>`.
@@ -86,7 +86,7 @@ What comes out:
 | File | What it says |
 |---|---|
 | `MATRIX.md` | Every cell, every row, every path, and the paced cost cell |
-| `COPYBAR.md` | Rome's bar: Rome-all against the better HY2 row; speed and resource sections |
+| `COPYBAR.md` | Rome's bar: the shipped `Rome` row against the better HY2 row, base `Rome-held`; speed and resource sections |
 | `COPYBAR-solomon.md` | Solomon's bar: "Solomon all" against the best of its six rivals. Lead ≥ 5 %, wide lead ≥ 10 %. The "Capped cells" table lists the five named caps and every computed at-limit cell. "MET, pending a person's confirmation of N capped cells" means a person must confirm each one and name its secondary metric. |
 | `COPYBAR-today.md`, `COPYBAR-solomon-today.md` | Today's default rows, judged by the same bars (only when `FINAL_ROWS` kept them) |
 | `COPYBAR-socks.md` | Rome's SOCKS lab client against the rivals in the cost cells |

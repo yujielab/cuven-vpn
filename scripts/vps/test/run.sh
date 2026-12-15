@@ -1033,6 +1033,8 @@ test_tcp_term_default() {
     expect_grep '^tcp_termination=1$' "$settings"
     # UDP-TERM and its loss repair come with the TCP-TERM default (built into 标准, SGT 12/9).
     expect_grep '^ExecStart=.* -tcp-termination -udp-termination -udp-termination-fec( |$)' "$unit"
+    # Ordered retransmission goes with TCP termination (built in, R21).
+    expect_grep '^ExecStart=.* -udp-termination-fec -ordered-retransmit( |$)' "$unit"
     expect_grep '^udp_termination=1$' "$settings"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
@@ -1605,6 +1607,10 @@ test_fingerprint_advice() {
     expect_no_grep 'no decoy site: every request' "$env/err"
     expect_grep ' -decoy-site-seed /etc/cuven/site-seed( |$)' "$root/etc/systemd/system/cuven-relay.service"
     [[ -s $root/etc/cuven/site-seed ]] || fail "no site seed"
+    # G1-1: a new install writes a 33-byte generator-v2 seed — the version byte 02 then 32 random bytes, 66 hex
+    # characters — so a deployed relay serves decoy v2, not v1.
+    grep -Eq '^02[0-9a-f]{64}$' "$root/etc/cuven/site-seed" ||
+        fail "site seed is not the 66-hex v2 form (02 + 32 bytes): $(cat "$root/etc/cuven/site-seed")"
     expect_grep '^default_site=1$' "$root/etc/cuven/cuven.conf"
     new_env fp-advice
     expect_status 0 install_cuven --help
@@ -1684,6 +1690,52 @@ test_peer_privacy() {
     expect_status 0 install_cuven --peer-scrub
     expect_status 0 ctl uninstall --yes
     [[ ! -e ${quiet%/*} ]] || fail "uninstall left the helper's drop-in directory"
+}
+
+# PRIV-2 (DESIGN19 R21): --conntrack-timeout is off by default (host-wide, the operator's call). When on it writes
+# the host-wide conntrack timeout to 99-cuven.conf, loads nf_conntrack at boot (so the sysctl exists before
+# systemd-sysctl applies the file), names the host-wide sysctl in the summary, and is kept across a plain re-run.
+test_conntrack_timeout() {
+    new_env conntrack-timeout
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf settings=$root/etc/cuven/cuven.conf
+    # Off by default.
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep '^conntrack_timeout=0$' "$settings"
+    expect_no_grep 'Conntrack timeout:' "$env/err"
+    [[ ! -e $modules ]] || expect_no_grep '^nf_conntrack$' "$modules"
+    # Opt-in: the host-wide line, the module loaded now and at boot, and a summary that names the sysctl.
+    expect_status 0 install_cuven --conntrack-timeout
+    expect_grep '^net.netfilter.nf_conntrack_tcp_timeout_established = 7440$' "$file"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    expect_grep '^modprobe nf_conntrack$' "$STUB_LOG"
+    expect_grep '^nf_conntrack$' "$modules"
+    expect_grep 'Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440' "$env/err"
+    # Kept across a plain re-run (an existing install keeps its saved choice).
+    expect_status 0 install_cuven
+    expect_grep '^net.netfilter.nf_conntrack_tcp_timeout_established = 7440$' "$file"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    # Opt-out removes the line, the module and the summary.
+    expect_status 0 install_cuven --no-conntrack-timeout
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep '^conntrack_timeout=0$' "$settings"
+    expect_no_grep 'Conntrack timeout:' "$env/err"
+    [[ ! -e $modules ]] || expect_no_grep '^nf_conntrack$' "$modules"
+    # Mutually exclusive.
+    expect_status 2 install_cuven --conntrack-timeout --no-conntrack-timeout
+    # G1-5: --conntrack-timeout lowers only; it never overrides a shorter timeout the operator already set.
+    fake_sysctl net.netfilter.nf_conntrack_tcp_timeout_established 3600
+    expect_status 0 install_cuven --conntrack-timeout
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep 'Conntrack timeout: left your shorter' "$env/err"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    # G1-4: --no-conntrack-timeout after an opt-in resets the running kernel from 7440 back to the default (sysctl -p
+    # never touches the removed key), only when it still holds 7440.
+    fake_sysctl net.netfilter.nf_conntrack_tcp_timeout_established 7440
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-conntrack-timeout
+    expect_grep 'sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=432000' "$STUB_LOG"
+    expect_grep '^conntrack_timeout=0$' "$settings"
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
@@ -2888,13 +2940,49 @@ test_extra_address() {
     expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
 }
 
+# test_extra_address_auto: IP-block by default — with no --extra-address, the installer auto-detects a usable
+# second address of this host (IPv6 preferred), advertises it as a relay alternate (-alternate-endpoint, never in a
+# code), degrades cleanly to none, and respects --no-extra-address. Auto-detect runs only when --host is itself a
+# local global address.
+test_extra_address_auto() {
+    new_env extra_auto
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=2001:db8::50$' "$root/etc/cuven/cuven.conf"
+    expect_grep '\-alternate-endpoint \[2001:db8::50\]:443' "$root/etc/systemd/system/cuven-relay.service"
+    expect_status 0 ctl add-client phone --payload-only
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "a code carries alternates after auto-detect (M6)"
+
+    # Opt-out suppresses auto-detect even when a second address exists.
+    new_env extra_auto_optout
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --no-extra-address --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # Only the primary address on the host: degrade cleanly to none.
+    new_env extra_auto_none
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # --host not a local address (NAT or resolved name): no auto-detect, no guesswork.
+    new_env extra_auto_remote
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+    unset STUB_ADDRESS4 STUB_IPV6_GLOBAL
+}
+
 tests=(
-    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address
+    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address test_extra_address_auto
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_udp_term test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_conntrack_timeout test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome test_mirage
     test_rome_2in1 test_rome_upgrade_offer
 )

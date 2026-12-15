@@ -14,7 +14,7 @@ func TestSolomonCCBuiltinMatchesClient(t *testing.T) {
 	}
 	t.Cleanup(func() { solcc.Set(nil) })
 	applySolomonCC(solomonCCBuiltin, "")
-	if o := solcc.Current(); !o.Drain || !o.Confirm || !o.LTPolice || !o.LTFast || o.LTMax != 0.40 {
+	if o := solcc.Current(); !o.Drain || o.DrainMax != 2 || !o.Confirm || !o.LTPolice || !o.LTFast || o.LTMax != 0.40 {
 		t.Fatalf("built-in: %+v", o)
 	}
 	applySolomonCC("off", "")

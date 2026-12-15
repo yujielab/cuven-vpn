@@ -33,8 +33,9 @@ import (
 
 // Options name the rows and the thresholds.
 type Options struct {
-	// Rome is the row judged (the final row, "Rome-all"); Base today's Rome ("Rome"), compared with Rome when
-	// present; Rivals the rows whose better one is the reference (Hysteria 2 with BBR and with Brutal).
+	// Rome is the row judged — the shipped row, "Rome" (its built-in defaults, what a user gets); Base the held row,
+	// "Rome-held" (the shipped row plus the HELD switches nofullpad and procs=1), shown so the copy bar prices
+	// what holding them would add; Rivals the rows whose better one is the reference (Hysteria 2 with BBR and Brutal).
 	Rome, Base string
 	Rivals     []string
 	// Lead and Tie are the relative thresholds (0.10, 0.05); MinPairs the fewest pairs for a verdict (10).
@@ -94,7 +95,7 @@ func Solomon() Options {
 
 // Defaults are the copy bar's.
 func Defaults() Options {
-	return Options{Rome: "Rome-all", Base: "Rome", Rivals: []string{"hysteria2-bbr", "hysteria2-brutal"},
+	return Options{Rome: "Rome", Base: "Rome-held", Rivals: []string{"hysteria2-bbr", "hysteria2-brutal"},
 		Lead: 0.10, Tie: 0.05, MinPairs: fieldlab.MinRuns}
 }
 
