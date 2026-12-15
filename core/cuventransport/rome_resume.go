@@ -102,7 +102,9 @@ func (st *romeFlowStream) writeSched(write func([]byte) (int, error), data []byt
 	for len(data) > 0 {
 		n := st.pri.Chunk(len(data))
 		st.pri.Before(n)
-		if _, err := write(data[:n]); err != nil {
+		_, err := write(data[:n])
+		st.pri.Done()
+		if err != nil {
 			return err
 		}
 		data = data[n:]

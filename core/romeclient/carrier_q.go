@@ -312,6 +312,7 @@ func (s *qStream) Write(b []byte) (int, error) {
 		n := s.pri.Chunk(len(b))
 		s.pri.Before(n)
 		m, err := s.str.Write(b[:n])
+		s.pri.Done()
 		total += m
 		if err != nil {
 			return total, err

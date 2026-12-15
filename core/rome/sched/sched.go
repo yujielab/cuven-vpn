@@ -8,8 +8,9 @@
 //   - the rest at UrgencyBulk.
 //
 // Streams of one urgency share the connection round-robin, a frame each (quic-go's incremental scheduling), so bulk
-// flows stay fair among themselves. A flow that was silent for IdleReset starts a new burst: a request on a kept
-// connection is as interactive as one on a new connection.
+// flows stay fair among themselves. A flow that had nothing to send for IdleReset starts a new burst: a request on
+// a kept connection is as interactive as one on a new connection. The pause runs from the end of the last write
+// (Done), not its start: a write blocks while the stream drains, so a slow bulk flow is never taken for idle.
 //
 // Bulk never starves. Bytes sent ahead of bulk spend a per-connection credit, which bulk bytes earn back at
 // BulkEarn to one: over any period, the bytes sent ahead of bulk are at most Credit + BulkEarn × the bulk bytes, so
@@ -78,8 +79,9 @@ func (b *Budget) earn(n int64) {
 type Flow struct {
 	b    *Budget
 	set  func(urgency int8, incremental bool)
-	sent int64 // bytes of the current burst
-	last time.Time
+	sent int64     // bytes of the current burst
+	last time.Time // when the last write returned (the flow's start, before any)
+	busy bool      // a write is under way: not idle, however long it takes
 	cur  int8
 }
 
@@ -112,18 +114,18 @@ func class(n int64) int8 {
 	return UrgencyBulk
 }
 
-// Before is called before n bytes are written to the stream: it sets the urgency they leave with. A write that
+// Before is called before n bytes are written to the stream: it sets the urgency they leave with. Done follows
+// the write. A write that
 // crosses a class bound leaves at the class it starts in, so callers that write large buffers should cut the first
 // write of a burst at HeadBytes (Chunk).
 func (f *Flow) Before(n int) {
 	if f == nil || n <= 0 {
 		return
 	}
-	now := f.b.now()
-	if now.Sub(f.last) >= IdleReset {
+	if f.idle() {
 		f.sent = 0
 	}
-	f.last = now
+	f.busy = true
 	u := class(f.sent)
 	if u != UrgencyBulk && !f.b.take(int64(n)) {
 		u = UrgencyBulk // no credit: bulk's share comes first
@@ -139,13 +141,25 @@ func (f *Flow) Before(n int) {
 	f.sent += int64(n)
 }
 
+// idle reports whether the flow had nothing to send for IdleReset.
+func (f *Flow) idle() bool { return !f.busy && f.b.now().Sub(f.last) >= IdleReset }
+
+// Done is called when the write announced with Before has returned.
+func (f *Flow) Done() {
+	if f == nil {
+		return
+	}
+	f.busy = false
+	f.last = f.b.now()
+}
+
 // Chunk returns how many of n bytes the next write should carry so that it does not cross a class bound.
 func (f *Flow) Chunk(n int) int {
 	if f == nil {
 		return n
 	}
 	sent := f.sent
-	if f.b.now().Sub(f.last) >= IdleReset {
+	if f.idle() {
 		sent = 0
 	}
 	switch {

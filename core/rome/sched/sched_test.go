@@ -36,6 +36,7 @@ func TestClasses(t *testing.T) {
 	write := func(n int) int8 {
 		n = f.Chunk(n)
 		f.Before(n)
+		f.Done()
 		sent += n
 		return r.u
 	}
@@ -101,18 +102,27 @@ func TestInteractiveFirst(t *testing.T) {
 	}
 }
 
-// A kept connection's next request, after a pause, starts a new burst; a flow that keeps sending does not.
+// A kept connection's next request, after a pause, starts a new burst. A flow that keeps sending does not, however
+// slowly its writes drain: the pause runs from the end of a write, and a write under way is not a pause.
 func TestIdleReset(t *testing.T) {
 	b, c := newTest()
 	var r rec
 	f := b.NewFlow(r.set)
 	for range 20 {
 		f.Before(128 << 10)
-		c.t = c.t.Add(IdleReset / 2)
+		c.t = c.t.Add(3 * IdleReset) // a slow path: the write blocks for longer than IdleReset
+		f.Done()
+		c.t = c.t.Add(IdleReset / 2) // the next bytes arrive from the origin
 	}
 	if r.u != UrgencyBulk {
-		t.Fatalf("a flow that keeps sending is at %d, want bulk", r.u)
+		t.Fatalf("a slow flow that keeps sending is at %d, want bulk", r.u)
 	}
+	f.Before(128 << 10)
+	c.t = c.t.Add(3 * IdleReset)
+	if n := f.Chunk(1 << 20); n != 1<<20 || r.u != UrgencyBulk {
+		t.Fatalf("a write under way was taken for a pause (chunk %d, urgency %d)", n, r.u)
+	}
+	f.Done()
 	c.t = c.t.Add(IdleReset)
 	if n := f.Chunk(1 << 20); n != HeadBytes {
 		t.Fatalf("after a pause the chunk is %d, want %d", n, HeadBytes)
@@ -121,6 +131,8 @@ func TestIdleReset(t *testing.T) {
 	if r.u != UrgencyHead {
 		t.Fatalf("after a pause the flow is at %d, want head", r.u)
 	}
+	var nilFlow *Flow
+	nilFlow.Done()
 }
 
 // The starvation bound. Short flows arrive without end next to one bulk flow; whatever the interleaving, the bytes
