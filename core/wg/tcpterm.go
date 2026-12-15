@@ -60,9 +60,13 @@ var tcpTermEarlyWindow atomic.Bool
 // stream's receive window right after the CONNECT request instead of after the relay's 200: the relay may then send
 // more than the initial 64 KiB in the stream's first round trip (a response over 64 KiB otherwise waits one more:
 // 80 to 300 ms on the matrix's paths). The connection's window bounds the total as before (quicConnectionWindow),
-// so the memory a relay can make the device hold is unchanged, and the stream is on a carrier the relay has
-// already authorized. Nothing changes on the wire but the moment one MAX_STREAM_DATA frame leaves, inside 1-RTT
-// packets. Argued from the flow-control arithmetic and covered by tests; no lab figure of its own.
+// so the memory a relay can make the device hold is unchanged. An ordinary open is on a carrier the relay has
+// already authorized. A speculative open (tcpterm_speculative.go) is not: its stream, and with the switch its raise,
+// leave on a connection whose CONNECT-UDP request is still unanswered, to a server authenticated by its pin but
+// not yet shown to hold the relay key; the raise (MAX_STREAM_DATA and MAX_DATA) then leaves before the 200 that
+// the CONNECT-UDP stream's own raise waits for (https3.go). It adds nothing a watcher of that flight does not
+// already have from the speculative CONNECT beside it. On the wire only the moment those frames leave changes,
+// inside 1-RTT packets. Argued from the flow-control arithmetic and covered by tests; no lab figure of its own.
 func SetTCPTermEarlyWindow(on bool) { tcpTermEarlyWindow.Store(on) }
 
 // tcpTermOptimisticHold is how long a 503 turns the optimistic open off.

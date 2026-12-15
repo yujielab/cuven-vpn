@@ -131,10 +131,10 @@ func TestTCPTermEarlyWindowBuiltIn(t *testing.T) {
 	}
 }
 
-// What the early window buys: a TCP-TERM stream whose window is raised with its CONNECT request (as the optimistic
-// open does with the switch on) takes a response larger than the initial 64 KiB stream window before the device
-// has read the relay's 200; without the raise the relay is held to the initial window until the 200 has been read
-// and answered with the raise, one round trip later.
+// What the early window buys, through tcpTerm.openTCP's own optimistic branch: with the switch on, a TCP-TERM
+// connection takes a response larger than the initial 64 KiB stream window before the device has read the relay's
+// 200; with the switch off (the opt-out) the relay is held to the initial window until the 200 has been read and
+// answered with the raise, one round trip later.
 func TestTCPTermEarlyWindowLetsFirstFlightPast64K(t *testing.T) {
 	const response = 400 << 10
 	// The destination sends the whole response at once and keeps the connection open.
@@ -163,39 +163,47 @@ func TestTCPTermEarlyWindowLetsFirstFlightPast64K(t *testing.T) {
 	if !carrier.relayFeatures().Granted(cuventransport.NegTrm) {
 		t.Fatal("trm not granted")
 	}
-	// received opens a stream as openTCP's optimistic branch does, never reads it, and returns the stream bytes
-	// the connection took in the next 700 ms.
-	received := func(early bool) uint64 {
+	select {
+	case <-carrier.conn.HandshakeComplete(): // tcpTerm.granted needs it
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handshake never completed")
+	}
+	// A tunnel's TCP-TERM state in 标准 with this carrier installed and no speculation: openTCP takes its
+	// ordinary optimistic branch on an authorized carrier.
+	cfg := env.cfg
+	cfg.TCPTermination, cfg.Mode = true, ModeStandard
+	mgr := &carrierManager{}
+	mgr.current.Store(&activeCarrier{conn: carrier})
+	term := newTCPTerm(cfg, mgr, newMemoryTUN(1280), env.relayKey, 1280)
+	optimistic, early := tcpTermOptimistic.Load(), tcpTermEarlyWindow.Load()
+	t.Cleanup(func() { SetTCPTermOptimistic(optimistic); SetTCPTermEarlyWindow(early) })
+	SetTCPTermOptimistic(true)
+	if term.speculating() != nil || term.granted() != carrier {
+		t.Fatal("the test's TCP-TERM state does not open on the installed carrier")
+	}
+	// received opens one connection through openTCP, never reads it, and returns the bytes the carrier's
+	// connection took in the next 700 ms.
+	received := func(on bool) uint64 {
+		SetTCPTermEarlyWindow(on)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		authorization, err := carrier.sideAuthorization(env.relayKey)
-		if err != nil {
-			t.Fatal(err)
-		}
 		before := carrier.conn.ConnectionStats().BytesReceived
-		stream, err := carrier.client.OpenRequestStream(ctx)
+		conn, err := term.openTCP(ctx, ln.Addr().String())
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("openTCP (early window %v): %v", on, err)
 		}
-		destination := ln.Addr().String()
-		if err := stream.SendRequestHeader((&http.Request{Method: http.MethodConnect, Host: destination,
-			URL: &url.URL{Host: destination}, Header: http.Header{"Authorization": {authorization}}}).WithContext(ctx)); err != nil {
-			t.Fatal(err)
-		}
-		if early {
-			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
-		}
+		defer conn.Close()
 		time.Sleep(700 * time.Millisecond)
-		got := carrier.conn.ConnectionStats().BytesReceived - before
-		stream.CancelRead(0)
-		stream.CancelWrite(0)
-		return got
+		return carrier.conn.ConnectionStats().BytesReceived - before
 	}
 	held := received(false)
 	if held > 200<<10 {
-		t.Fatalf("without the early window the connection took %d bytes before the 200 was read, want about the 64 KiB stream window", held)
+		t.Fatalf("switch off: the connection took %d bytes before the 200 was read, want about the 64 KiB stream window", held)
 	}
 	if got := received(true); got < response {
-		t.Fatalf("with the early window the connection took %d bytes before the 200 was read, want the whole %d (without: %d)", got, response, held)
+		t.Fatalf("switch on: the connection took %d bytes before the 200 was read, want the whole %d (off: %d)", got, response, held)
+	}
+	if again := received(false); again > 200<<10 {
+		t.Fatalf("switch off again: %d bytes before the 200 was read (the opt-out does not hold)", again)
 	}
 }

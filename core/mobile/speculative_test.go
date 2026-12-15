@@ -7,24 +7,23 @@ import (
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
-// The speculative first flight is off by default, needs the app's remembered grant, and is only ever configured
-// where TCP 加速 is in effect: never in 高安全模式 or 智能模式, never off the HTTP/3 carrier.
+// The speculative first flight needs the app's remembered grant and the switch (built in: on unless turned off), and
+// is only ever configured where TCP 加速 is in effect: never in 高安全模式 or 智能模式, never off the HTTP/3 carrier.
+// The test sets every piece of state it reads and puts back what it found, so it does not depend on what another
+// test left behind.
 func TestSpeculativeFirstFlightConfig(t *testing.T) {
-	if wg.SpeculativeFirstFlight() {
-		t.Fatal("the speculative first flight is on by default")
-	}
-	if relayGrantedSpeculative.Load() {
-		t.Fatal("the app's bit is set by default")
-	}
 	savedTerm, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
+	savedSwitch, savedBit := wg.SpeculativeFirstFlight(), relayGrantedSpeculative.Load()
 	t.Cleanup(func() {
 		tcpTermination.Store(savedTerm)
 		experimentsSmart.Store(savedSmart)
-		SetRelayGrantedSpeculative(false)
-		SetSpeculativeFirstFlight(false)
+		SetRelayGrantedSpeculative(savedBit)
+		SetSpeculativeFirstFlight(savedSwitch)
 	})
 	tcpTermination.Store(true)
 	experimentsSmart.Store(false)
+	SetRelayGrantedSpeculative(false)
+	SetSpeculativeFirstFlight(true)
 	config := func(https3, highSecurity bool) bool {
 		termOn, _ := tcpTermConfig(https3, highSecurity)
 		return speculativeConfig(termOn)
@@ -61,10 +60,11 @@ func TestSpeculativeFirstFlightConfig(t *testing.T) {
 // ExperimentalSet the rest) while a start reads them and the app asks the engine for the grant. Run under -race.
 func TestSpeculativeSwitchesRace(t *testing.T) {
 	savedTerm := tcpTermination.Load()
+	savedSwitch, savedBit := wg.SpeculativeFirstFlight(), relayGrantedSpeculative.Load()
 	t.Cleanup(func() {
 		tcpTermination.Store(savedTerm)
-		SetRelayGrantedSpeculative(false)
-		SetSpeculativeFirstFlight(false)
+		SetRelayGrantedSpeculative(savedBit)
+		SetSpeculativeFirstFlight(savedSwitch)
 		setNoTimeWait(true)
 	})
 	engine := NewEngine()
