@@ -89,7 +89,7 @@ func NewBBR1(cfg Config) *BBR1 {
 	if cfg.Inner != nil {
 		inner = cfg.Inner()
 	}
-	return &BBR1{cfg: cfg, inner: inner}
+	return &BBR1{cfg: cfg, inner: inner, book: lossBook{off: cfg.NoLossBook}}
 }
 
 // Inner is the BBRv1 that b wraps.
@@ -133,6 +133,9 @@ func (b *BBR1) Start(s congestion.State) {
 	b.probeLo, b.probeHi = -1, -1
 	b.holdUntil, b.holdEnd, b.holdFloor, b.hold = time.Time{}, time.Time{}, 0, 0
 	b.hot, b.wasHot, b.learned = b.cfg.PhaseAware, b.cfg.PhaseAware, 0 // a start is STARTUP
+	// The book starts over with the floor: Start also runs after a path migration, and an outage there must not
+	// "unlearn" a round of the old path (learned went below 0 and the floor to NaN: the R21 review's G3-1).
+	b.book = lossBook{off: b.cfg.NoLossBook}
 	b.published.Store(0)
 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
 }
@@ -315,7 +318,7 @@ func (b *BBR1) endRound(now time.Time) {
 	loss, learn, undo := b.book.judge(b.roundAcked, b.roundLost, eligible, b.cfg.MaxLoss)
 	if undo {
 		b.floor = b.book.prev.before
-		if b.book.prev.fast {
+		if b.book.prev.fast && b.learned > 0 {
 			b.learned--
 		}
 	}
@@ -326,7 +329,7 @@ func (b *BBR1) endRound(now time.Time) {
 	if learn {
 		if b.cfg.FastFloor && b.learned < int(1/floorAlpha) {
 			b.learned++
-			alpha, fast = 1/float64(b.learned), true
+			alpha, fast = 1/float64(max(b.learned, 1)), true
 		}
 		b.floor += alpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
 	}
@@ -348,7 +351,11 @@ func (b *BBR1) endRound(now time.Time) {
 	}
 	// The verdict waits one round past the probe, as the floor's learning does: the probe's spurious losses have
 	// been refunded by then (lossbook.go).
-	if n := b.probeAcked + b.probeLost; !b.probing && !wasProbing && n > 0 {
+	if n := b.probeAcked + b.probeLost; b.book.off {
+		if !b.probing && n > 0 { // without the book: at once, against the floor as it stands
+			b.checkProbe(n, now)
+		}
+	} else if !b.probing && !wasProbing && n > 0 {
 		b.checkProbeAt(n, now, b.effOf(before))
 	}
 	b.book.touched(b.floor)
