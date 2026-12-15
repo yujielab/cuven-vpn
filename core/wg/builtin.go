@@ -36,6 +36,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"gap-hold":           &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":       &idleKeepers,
 	"ordered-retransmit": &orderedRetransmit, // lost stream data resent lowest offset first (outage_recover.go, quic-go patch 48)
+	"stall-yield":        &stallYield,        // a stall yields to a network change, bounded (carriers_yield.go)
 	"probe-heard":        &probeOnHeard,      // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
 
