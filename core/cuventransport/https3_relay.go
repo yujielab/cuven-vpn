@@ -364,7 +364,6 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			romeProbeDemand(conn, false)                        // recover-probe-relay: only a Rome session's connection probes at the ceiling
 			solomonProbeDemand(conn, relay.probeCeiling, false) // and only a Solomon session's with -quic-probe-ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
@@ -406,9 +405,6 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
-	}
-	if d, ok := romeProbeCeiling(); ok && opts.Rome != nil { // a relay that serves Rome
-		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
 	}
 	config.ProbeSplit = opts.ProbeSplit // quic-go patch 46 (outage_recover.go)
 

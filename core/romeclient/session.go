@@ -785,8 +785,7 @@ func (s *Session) readDatagrams(a *attachment) {
 // silence; while a flow is active a ROME_PING every second, and the path counts as dead after 3 s without a PONG.
 const (
 	tick      = 250 * time.Millisecond // flow acknowledgements (spec §6.5)
-	pingTicks = 4                      // a ROME_PING every second while flows are active
-	deadAfter = 3 * time.Second
+	deadAfter = 3 * time.Second        // a ROME_PING every 0.5 to 1.5 s while flows are active (pingGap, recover.go)
 )
 
 // supervise watches a until it dies or a reconnect is requested, and returns why.
@@ -796,6 +795,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
+	var pings pinger
 	var checkSince time.Time               // a Check's PING is out: the path is dead without a PONG within deadAfter
 	returned, stopReturn := s.returnToQ(a) // recover-return-q (recover.go): nil without it
 	defer stopReturn()
@@ -831,7 +831,6 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 		}
 		s.sendAcks(a)
 		ticks++
-		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
@@ -840,7 +839,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			if now.Sub(time.Unix(0, a.pong.Load())) > deadAfter {
 				return ReconnectDeadPath
 			}
-			if ticks%pingTicks == 0 {
+			if pings.due(now) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
@@ -1055,8 +1054,9 @@ type attachment struct {
 	hold      bool
 	wantNew   bool // its session request asked for a new session (rome-resume: ?0)
 	refused   atomic.Bool
-	pong      atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
-	installed atomic.Int64 // unix nanoseconds of the install; 0 before
+	pong      atomic.Int64  // unix nanoseconds of the last PONG (or of the attach)
+	flowIn    atomic.Uint64 // bytes its flows' streams delivered (recover-keep's sign of life, recover.go)
+	installed atomic.Int64  // unix nanoseconds of the install; 0 before
 }
 
 // proven reports whether a proved its path: it lived healthyAfter.

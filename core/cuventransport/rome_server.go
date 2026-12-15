@@ -399,7 +399,7 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
 		w.WriteHeader(status)
 		return true
 	case session:
-		romeProbeDemand(conn, true)
+		romeProbeOnHeard(conn) // probe-heard (rome_recover.go): admitted sessions only
 		s.serveSession(w, r, rc)
 	default:
 		s.serveTCPFlow(w, r, rc)
