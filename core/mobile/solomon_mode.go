@@ -10,7 +10,7 @@ import (
 // experimental switches; each mode runs the protocol's defaults for that mode. Before SetSolomonMode the extension
 // passed StartWireGuard's highSecurity as profile.strict (智能 or 高安全), so 智能 ran exactly as 高安全. With the
 // mode set:
-//   - 高安全 is exactly as before (highSecurity true).
+//   - 高安全 requests reliable download on HTTPS/3 (engine.go).
 //   - 智能 is relay-blind (the relay process terminates nothing and forwards WireGuard ciphertext; the VPS's own
 //     WireGuard still decrypts and routes, so the host sees destinations in every mode) and runs its carrier engine
 //     (smart.go). Every default runs in 智能 except the ones

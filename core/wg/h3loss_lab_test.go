@@ -344,10 +344,12 @@ func TestRTLossLab(t *testing.T) {
 		})
 	}
 	t.Logf("SUMMARY loss %.0f %%, n=%d: loss %.2f %%  jitter %.1f ms  up p50/p99 %.1f/%.1f  down p50/p99 %.1f/%.1f (means)",
-		loss*100, n, meanOf(all[0]), meanOf(all[1]), meanOf(all[2]), meanOf(all[3]), meanOf(all[4]), meanOf(all[5]))
+		loss*100, n, meanOfH3(all[0]), meanOfH3(all[1]), meanOfH3(all[2]), meanOfH3(all[3]), meanOfH3(all[4]), meanOfH3(all[5]))
 }
 
-func meanOf(v []float64) float64 {
+// meanOfH3 is this file's mean helper; it is named apart from warm_loss_lab_test.go's always-compiled meanOf so the
+// two do not redeclare when ./wg is built with -tags advlab (a latent collision since 9e1fc537, pre-dating R20).
+func meanOfH3(v []float64) float64 {
 	s := 0.0
 	for _, x := range v {
 		s += x

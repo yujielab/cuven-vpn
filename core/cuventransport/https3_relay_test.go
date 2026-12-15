@@ -65,6 +65,7 @@ func (c testCertificate) client(protocols ...string) *tls.Config {
 }
 
 type https3Fixture struct {
+	cancel   context.CancelFunc // set by startHTTPS3Relay
 	cert     testCertificate
 	addr     *net.UDPAddr
 	upstream *net.UDPConn
@@ -77,6 +78,7 @@ func startHTTPS3Relay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *https3
 	f.addr = listener.LocalAddr().(*net.UDPAddr)
 	cfg.Upstream = socketAddr(f.upstream)
 	ctx, cancel := context.WithCancel(t.Context())
+	f.cancel = cancel
 	done := make(chan error, 1)
 	go func() { done <- ServeHTTPS3Relay(ctx, listener, f.cert.server, cfg, opts) }()
 	t.Cleanup(func() {
@@ -1076,5 +1078,48 @@ func TestServeHTTPSDecoyALPN(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// drainingRoute holds an HTTP/3 handler in cleanup while the relay stops.
+type drainingRoute chan struct{}
+
+func (release drainingRoute) ServeRoute(w http.ResponseWriter, _ *http.Request) bool {
+	w.WriteHeader(http.StatusOK)
+	w.(http.Flusher).Flush()
+	<-release
+	return true
+}
+
+// Once HTTP/3 starts closing its connections a reconnect must not finish
+// a handshake with the old listener. Nothing would send it SETTINGS.
+func TestHTTPS3ShutdownStopsNewHandshakes(t *testing.T) {
+	release := make(drainingRoute)
+	defer close(release)
+	f := startHTTPS3Relay(t, RelayConfig{}, HTTPS3Options{Routes: release})
+	client := newH3Client(t, f.mustDial(t))
+	reqCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://relay.test/hold", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.http.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	f.cancel()
+	select {
+	case <-client.conn.Context().Done():
+	case <-reqCtx.Done():
+		t.Fatal("the first connection stayed open")
+	}
+	dialCtx, stopDial := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer stopDial()
+	conn, err := quic.DialAddr(dialCtx, f.addr.String(), f.cert.client(http3.NextProtoH3), &quic.Config{EnableDatagrams: true})
+	if err == nil {
+		conn.CloseWithError(0, "")
+		t.Fatal("the draining relay completed a new handshake after HTTP/3 stopped accepting")
 	}
 }

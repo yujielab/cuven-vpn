@@ -367,7 +367,11 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 			return context.WithValue(ctx, quicConnKey{}, conn)
 		},
 	}
-	stop := context.AfterFunc(ctx, func() { server.Close() })
+	// ServeListener borrows the QUIC listener. Stop it first so a client
+	// reconnecting while HTTP/3 drains cannot finish a new handshake here
+	// and wait for SETTINGS that will never arrive. Closing the listener
+	// unblocks ServeListener, then Close below ends the active connections.
+	stop := context.AfterFunc(ctx, func() { quicListener.Close() })
 	defer stop()
 	err = server.ServeListener(quicListener)
 	server.Close()

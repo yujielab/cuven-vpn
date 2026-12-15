@@ -1,7 +1,9 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"os"
@@ -58,6 +60,7 @@ type altEnv struct {
 	a1, a2          netip.AddrPort
 	p1, p2          *udpDrop
 	cfg             Config
+	recoveryID      uint64
 	relayAlternates atomic.Pointer[[cuventransport.MaxRelayAlternates]netip.AddrPort]
 }
 
@@ -102,18 +105,24 @@ func (e *altEnv) inUse(client *Tunnel) netip.AddrPort {
 	return client.mgr.endpoint
 }
 
-// recover sends an inner packet every 20 ms and returns how long after since the first echo came back.
+// recover measures until the server receives a packet from this recovery.
+// Previous probes or warm-up traffic can still be in flight at the cut.
 func (e *altEnv) recover(ctx context.Context, client *Tunnel, since time.Time, limit time.Duration) (time.Duration, bool) {
 	deadline := time.Now().Add(limit)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	up := makeTestPacket("192.0.2.2", "198.51.100.8", 200)
+	e.recoveryID++
+	binary.BigEndian.PutUint64(up[len(up)-8:], e.recoveryID)
+	_ = client.WritePacket(up)
 	for time.Now().Before(deadline) {
-		_ = client.WritePacket(up)
 		select {
-		case <-e.server.tun.egress:
-			return time.Since(since), true
+		case got := <-e.server.tun.egress:
+			if bytes.Equal(got, up) {
+				return time.Since(since), true
+			}
 		case <-tick.C:
+			_ = client.WritePacket(up)
 		case <-ctx.Done():
 			return 0, false
 		}
@@ -196,6 +205,8 @@ func TestAlternateRelayFailover(t *testing.T) {
 	// The return rule: when the alternate in use fails, the next race tries the primary right behind it.
 	probes := client.mgr.alt.probes.Load()
 	e.p2.Block()
+	// Even a late packet of the same size must not count as recovery.
+	e.server.tun.egress <- makeTestPacket("192.0.2.2", "198.51.100.8", 200)
 	if _, ok := e.recover(ctx, client, time.Now(), 45*time.Second); !ok {
 		t.Fatalf("no recovery within 45 s of the alternate's block (in use %v)", e.inUse(client))
 	}
