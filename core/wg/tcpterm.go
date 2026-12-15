@@ -380,12 +380,25 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
 		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
-	err = stream.SendRequestHeader((&http.Request{
-		Method: http.MethodConnect,
-		Host:   address,
-		URL:    &url.URL{Host: address},
-		Header: header,
-	}).WithContext(ctx))
+	send := func() error {
+		return stream.SendRequestHeader((&http.Request{
+			Method: http.MethodConnect,
+			Host:   address,
+			URL:    &url.URL{Host: address},
+			Header: header,
+		}).WithContext(ctx))
+	}
+	// A speculative stream opened before the flight's second datagram has left waits for it (flight_slot.go): its
+	// HEADERS are queued, and they and its window raise leave with the device's first bytes or in the GET's slot.
+	var slot *flightSlot
+	waiting := false
+	if spec != nil && specShape.Load() {
+		slot = spec.slot
+		waiting, err = slot.open(stream, tcpTermEarlyWindow.Load(), send)
+	}
+	if !waiting {
+		err = send()
+	}
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -394,10 +407,13 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; built in)
 	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
-		if tcpTermEarlyWindow.Load() {
+		if tcpTermEarlyWindow.Load() && !waiting { // a waiting stream's raise is the slot's to issue
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		if waiting {
+			conn.first = slot.take
+		}
 		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
 		if spec != nil && !spec.track(stream) {
@@ -560,6 +576,10 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// first, when set, runs once before the first write: a stream waiting for the flight's slot takes it
+	// (flight_slot.go).
+	first     func()
+	firstOnce sync.Once
 	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
 	sent func()
 	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
@@ -595,6 +615,9 @@ func (c *termConn) Write(b []byte) (int, error) {
 	}
 	if c.active != nil {
 		c.active() // throttle_fast.go
+	}
+	if c.first != nil {
+		c.firstOnce.Do(c.first)
 	}
 	return c.stream.Write(b)
 }

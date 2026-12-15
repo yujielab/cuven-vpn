@@ -27,6 +27,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"browser-opening": &browserOpening, // the browser-template opening (browser_opening.go)
 	"browser-flight":  &browserFlight,  // the browser flight; the relay's half is -browser-answer
 	"speculative":     &tcpTermSpeculative,
+	"spec-shape":      &specShape,          // a speculative stream waits for the flight's second datagram (flight_slot.go)
 	"early-window":    &tcpTermEarlyWindow, // TCP-TERM's stream window raised with the CONNECT request (tcpterm.go)
 	"stall-tcp-leg":   &stallTCPLeg,        // 封锁快速切换 (outage_recover.go)
 	"fast-stall":      &fastStall,
