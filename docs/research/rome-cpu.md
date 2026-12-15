@@ -204,6 +204,19 @@ more throughput: cross-core wakeups cost more than the second P gains.
 The risk is an iPhone's single-core ceiling. The lab's 2-CPU rows cannot show it, so measure it on a device before
 it becomes a default.
 
+#### procs=auto (R21), not measured
+
+core/mobile/rome_procs_auto.go is a governor for that ceiling, also a Rome experiment and off by default. The backend
+runs on one P. Once a second the governor reads the process's CPU time: at 0.8 of a core or more for 2 s it restores
+the P count from before, and at 0.4 or less for 10 s it goes back to one. No two changes are closer than 5 s. On one P
+it parks without a timer after a second with no packet from the device, and the next packet starts it again, so an
+idle tunnel gets no wake-ups from it. procs=N still decides when it is named.
+
+Status: unit tests only, with an injected clock and CPU meter. The thresholds are the R21 plan's and are not tuned.
+Nothing here says the governor keeps procs=1's saving at 20 Mbit/s or reaches the unpinned throughput on a device:
+both need the engine-shape rows above with procs=auto and a device run. The process CPU time includes the app
+extension's non-Go threads, which the lab client does not have.
+
 ### gVisor segments processed inline, dropped
 
 gVisor hands every inbound TCP segment to a processor goroutine. gVisor has no option to process it inline.
