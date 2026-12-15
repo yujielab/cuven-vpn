@@ -612,7 +612,7 @@ func (c *Controller) endRound() {
 		c.floor += floorAlpha * (math.Min(pathLoss, c.cfg.MaxLoss) - c.floor)
 	}
 	c.book.close(c.roundAcked, c.roundLost, learn, before, c.floor, floorAlpha, false)
-	c.pub.publish(c.floor, learn, time.Time{})
+	c.pub.publish(c.floor, learn, time.Time{}, time.Time{})
 	if queued {
 		c.queueRounds++
 	} else {

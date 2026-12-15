@@ -361,7 +361,7 @@ func (b *BBR1) endRound(now time.Time) {
 	b.book.touched(b.floor)
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
-	b.pub.publish(b.floor, learn, b.holdEnd)
+	b.pub.publish(b.floor, learn, b.holdEnd, now)
 }
 
 // checkProbe judges the loss probe's n packets against the floor. Without Config.ProbeTest the floor drops to the
