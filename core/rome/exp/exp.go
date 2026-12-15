@@ -73,6 +73,12 @@ var builtin = map[string]string{
 	// An exception to this table's criterion: built in on the owner's R20 order with in-process emulation as its
 	// only evidence (rometest TestRomeSchedShortFlowAheadOfBulk); no paired lab row exists yet.
 	"sched": "",
+	// Flow-start copies on carrier Q, both ends (core/rome/flowcopy): a new TCP flow's first 1200 B are sent twice
+	// more, 8 to 15 ms apart, only after the handshake and only while the connection declared a loss in the last
+	// 30 s. Built in on the owner's R21 order; the evidence is Cuven Solomon's same mechanism in process (80 ms,
+	// 10 % loss, n=200: 135 → 94 ms to the first byte), not a Rome lab row. A tell on lossy paths only.
+	"flowcopy":       "",
+	"flowcopy-relay": "",
 }
 
 var current atomic.Pointer[map[string]string]
