@@ -334,21 +334,25 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 	s.armLocked(now)
 }
 
-func (s *FECSession) repairsLocked(n int) {
+// repairsLocked sends the n repairs owed and returns the bytes of the repairs this call queued (this session's:
+// the counters can be shared by many sessions).
+func (s *FECSession) repairsLocked(n int) (sent int) {
 	if s.paused {
-		return // SetRepairGate: what is owed waits for the gate to open and then covers the window as it is
+		return 0 // SetRepairGate: what is owed waits for the gate to open and then covers the window as it is
 	}
 	for range n {
 		s.repairBuf = s.enc.NextRepair(s.repairBuf[:0])
 		if len(s.repairBuf) == 0 {
-			return
+			return sent
 		}
 		if s.port.SendFEC(Repair, s.repairBuf) == nil {
 			s.port.NoteFEC(len(s.repairBuf) + v3Overhead)
 			s.counters.RepairsSent.Add(1)
 			s.counters.RepairBytes.Add(uint64(len(s.repairBuf)))
+			sent += len(s.repairBuf)
 		}
 	}
+	return sent
 }
 
 // tlvsLocked takes the pending report and one NACK that fit space bytes.
