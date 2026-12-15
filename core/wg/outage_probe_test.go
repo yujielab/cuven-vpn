@@ -2,7 +2,6 @@ package wg
 
 import (
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,13 +10,8 @@ import (
 	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
-// probingCarrier is a failover test carrier that counts probe requests.
-type probingCarrier struct {
-	*failoverCarrier
-	probes atomic.Int64
-}
-
-func (p *probingCarrier) probeNow() { p.probes.Add(1) }
+// probeNow makes the failover tests' carrier a pathProber that counts the requests.
+func (c *failoverCarrier) probeNow() { c.pathProbes.Add(1) }
 
 // TestPathEventProbes (R20): an OS path event that says a network is available asks the current carrier for one
 // probe (quic-go patch 48 decides whether one is due); an event without a network asks for none, and the lab's
@@ -33,25 +27,23 @@ func TestPathEventProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner, ok := ac.conn.(*failoverCarrier)
+	probing, ok := ac.conn.(*failoverCarrier)
 	if !ok {
 		t.Fatalf("carrier is %T", ac.conn)
 	}
-	probing := &probingCarrier{failoverCarrier: inner}
-	ac.conn = probing
 	m.install(ac, swapFirst)
 
 	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
 	m.networkChanged(wifi)
-	if got := probing.probes.Load(); got != 1 {
+	if got := probing.pathProbes.Load(); got != 1 {
 		t.Fatalf("%d probe requests after a path event with a network, want 1", got)
 	}
 	m.networkChanged(netpath.Hint{Available: false})
-	if got := probing.probes.Load(); got != 1 {
+	if got := probing.pathProbes.Load(); got != 1 {
 		t.Fatalf("%d probe requests after the network went away, want still 1", got)
 	}
 	m.networkChanged(wifi) // the same network is back: the outage's end
-	if got := probing.probes.Load(); got != 2 {
+	if got := probing.pathProbes.Load(); got != 2 {
 		t.Fatalf("%d probe requests after the network came back, want 2", got)
 	}
 	if m.pathProbes.Load() != 2 {
@@ -61,7 +53,7 @@ func TestPathEventProbes(t *testing.T) {
 	probeOnHeard.Store(false) // CUVEN_LAB_OFF=probe-heard
 	m.networkChanged(netpath.Hint{Available: false})
 	m.networkChanged(wifi)
-	if got := probing.probes.Load(); got != 2 {
+	if got := probing.pathProbes.Load(); got != 2 {
 		t.Fatalf("%d probe requests with the switch off, want still 2", got)
 	}
 }
