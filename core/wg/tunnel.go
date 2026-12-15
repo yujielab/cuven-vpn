@@ -954,7 +954,11 @@ func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys, 
 	buf = append(buf, "\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval="...)
 	buf = strconv.AppendInt(buf, int64(persistentKeepalive), 10)
 	buf = append(buf, '\n')
-	return dev.IpcSetOperation(bytes.NewReader(buf))
+	if err := dev.IpcSetOperation(bytes.NewReader(buf)); err != nil {
+		return err
+	}
+	simKeepPeer(dev.LookupPeer(keys.public)) // a no-op outside the sim build (tunnel_sim.go)
+	return nil
 }
 
 func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
@@ -1431,3 +1435,6 @@ func (t *Tunnel) ReleasePacket(packet []byte) { tunRelease(packet) }
 
 // simKeepDevice is the sim build's hook on every new device (tunnel_sim.go); a no-op otherwise.
 var simKeepDevice = func(*device.Device) {}
+
+// simKeepPeer is the sim build's hook on every configured peer (tunnel_sim.go); a no-op otherwise.
+var simKeepPeer = func(*device.Peer) {}
