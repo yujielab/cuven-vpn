@@ -343,8 +343,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		}
 	}
 	s.ticketMu.Lock()
-	s.ticketEpoch++
-	a.ticketEpoch = s.ticketEpoch
+	if ctx.Value(provisionalKey{}) != nil {
+		// A return try's attachment (recover.go): it may be discarded, so it takes no epoch yet. The attachment the
+		// session is on keeps receiving its tickets, and what this one is sent is held until it is installed.
+		a.provisional = true
+	} else {
+		s.ticketEpoch++
+		a.ticketEpoch = s.ticketEpoch
+	}
 	s.ticketMu.Unlock()
 	a.resumed = rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.early = sentEarly && c.Early()
@@ -498,12 +504,13 @@ func (s *Session) run(a *attachment) {
 		returned := s.takeReturned() // recover-return-q (recover.go): a Q attachment that replaced a
 		if s.ctx.Err() != nil {
 			if returned != nil {
-				returned.kill()
+				s.discard(returned)
 			}
 			return
 		}
 		if returned != nil {
 			if reason == reconnectReturnQ || reason == ReconnectDeadPath { // T dies on the server's GOAWAY 3
+				s.promote(returned) // it is the session's now: its tickets count, T's no longer do
 				if !s.install(returned) {
 					a.kill()
 					return
@@ -512,7 +519,7 @@ func (s *Session) run(a *attachment) {
 				a = returned
 				continue
 			}
-			returned.kill() // a path change or a GOAWAY: attach as usual
+			s.discard(returned) // a path change or a GOAWAY: attach as usual
 		}
 		if reason == ReconnectPathChange {
 			s.forgetQUIC() // a new network has not shown that QUIC works
@@ -718,7 +725,9 @@ func (s *Session) readCapsules(a *attachment) {
 			a.windowLimit.Store(streamWindowLimit(set))
 			a.settingsSeen.Store(true)
 			s.ticketMu.Lock()
-			if s.ticketEpoch == a.ticketEpoch {
+			if a.provisional {
+				a.heldSet = &set
+			} else if s.ticketEpoch == a.ticketEpoch {
 				s.tickets.Remember(set, a.c.ServerH3Settings())
 			}
 			s.ticketMu.Unlock()
@@ -732,7 +741,9 @@ func (s *Session) readCapsules(a *attachment) {
 				return
 			}
 			s.ticketMu.Lock()
-			if s.ticketEpoch == a.ticketEpoch {
+			if a.provisional {
+				a.heldTickets = append(a.heldTickets, t)
+			} else if s.ticketEpoch == a.ticketEpoch {
 				s.tickets.Put(t)
 				a.ticketAt.Store(s.cfg.Now().UnixNano()) // returnToQ waits for it (recover.go, awaitTicket)
 			}
@@ -1111,7 +1122,12 @@ type attachment struct {
 	dead       chan struct{}
 	once       sync.Once
 
-	ticketEpoch  uint64        // immutable once the capsule reader starts
+	ticketEpoch uint64 // under Session.ticketMu: set at attach, or at promote for a provisional one
+	// provisional: a return try's attachment that is not installed yet (recover.go). It has no ticket epoch; the
+	// tickets and settings it is sent are held here and stored by promote. Under Session.ticketMu.
+	provisional  bool
+	heldTickets  []rome.TicketCapsule
+	heldSet      *rome.Settings
 	windowLimit  atomic.Uint64 // stream window limit under this connection's RESUME_BUFFER
 	settingsSeen atomic.Bool
 

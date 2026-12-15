@@ -604,10 +604,10 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			next, err := s.attachSpare(ctx, sp)
 			trying.Store(false)
 			if err == nil && !s.movable(next) {
-				next.kill()
+				s.discard(next)
 			} else if err == nil {
 				if ctx.Err() != nil {
-					next.kill()
+					s.discard(next)
 					return
 				}
 				s.mu.Lock()
@@ -644,11 +644,11 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 				continue
 			}
 			if !s.movable(next) {
-				next.kill() // a new session on Q would reset the flows T carries
+				s.discard(next) // a new session on Q would reset the flows T carries
 				continue
 			}
 			if ctx.Err() != nil { // supervise returned meanwhile: run attaches as usual
-				next.kill()
+				s.discard(next)
 				return
 			}
 			s.mu.Lock()
@@ -743,6 +743,55 @@ func (s *Session) canResume() bool {
 // movable reports whether next may take the session over from T.
 func (s *Session) movable(next *attachment) bool { return next.resumed || !s.hasFlows() }
 
+// provisionalKey marks, in attachWith's context, a return try's attachment: one that may be discarded.
+type provisionalKey struct{}
+
+// promote makes a provisional attachment the one whose tickets count, as attachWith does at once for every other
+// attachment: a new ticket epoch, and what it was sent meanwhile goes to the store.
+func (s *Session) promote(a *attachment) {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	if !a.provisional {
+		return
+	}
+	a.provisional = false
+	s.ticketEpoch++
+	a.ticketEpoch = s.ticketEpoch
+	if a.heldSet != nil {
+		s.tickets.Remember(*a.heldSet, a.c.ServerH3Settings())
+	}
+	for _, t := range a.heldTickets {
+		s.tickets.Put(t)
+		a.ticketAt.Store(s.cfg.Now().UnixNano())
+	}
+	a.heldTickets, a.heldSet = nil, nil
+}
+
+// discard drops a return try's attachment that will not take the session. One the server did not resume the
+// session on is a session of its own: it is ended as Close ends one (the session stream's FIN, then the server's,
+// at most closeGrace), so the server does not keep it for the resume grace, counted against the user's sessions.
+// A resumed one is the session itself: it is only cut, and the session resumes elsewhere. Either way nothing it
+// was sent is stored: its tickets name a session that is gone, or one a later attachment gets tickets for.
+func (s *Session) discard(a *attachment) {
+	if a.resumed {
+		a.kill()
+		return
+	}
+	crash.Go("romeclient.discard", func() {
+		a.wmu.Lock()
+		_ = a.ctrl.CloseWrite()
+		a.wmu.Unlock()
+		t := time.NewTimer(closeGrace)
+		select {
+		case <-a.dead:
+		case <-a.c.Done():
+		case <-t.C:
+		}
+		t.Stop()
+		a.kill()
+	})
+}
+
 // proven reports whether proof is closed.
 func proven(proof <-chan struct{}) bool {
 	select {
@@ -766,13 +815,15 @@ func (s *Session) takeReturned() *attachment {
 // closes the connection (attachWith does).
 func (s *Session) attachSpare(ctx context.Context, sp *spareQ) (*attachment, error) {
 	ticket, _, _ := s.tickets.Take()
-	return s.attachWith(context.WithValue(ctx, spareKey{}, sp), ticket, nil, false, CarrierQ, nil)
+	ctx = context.WithValue(context.WithValue(ctx, spareKey{}, sp), provisionalKey{}, true)
+	return s.attachWith(ctx, ticket, nil, false, CarrierQ, nil)
 }
 
 // attachOnly attaches the session on carrier kind alone, never in 0-RTT, with a ticket when one is kept (a spent
 // one is dropped and the key used, as attach does). A refusal here does not end the session: the caller's
 // attachment still carries it.
 func (s *Session) attachOnly(ctx context.Context, kind CarrierKind) (*attachment, error) {
+	ctx = context.WithValue(ctx, provisionalKey{}, true) // a return try: it takes no ticket epoch until installed
 	ticket, _, _ := s.tickets.Take()
 	a, err := s.attachWith(ctx, ticket, nil, false, kind, nil)
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
