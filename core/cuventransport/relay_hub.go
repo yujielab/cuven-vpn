@@ -484,9 +484,9 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 		// length there (as the client does).
 		room = MaxDatagramSize
 	}
-	if kind == Data && len(data) > ReliableMin() && !reliableUnpaddedOff.Load() {
-		// R21 loss-8 (reliable_unpadded.go): on a backlogged reliable stream the packets are full whatever the
-		// envelope's padding, so it is sealed at its own size.
+	if kind == Data && len(data) > ReliableMin() && ReliableUnpadded() {
+		// R21 loss-8, held (reliable_unpadded.go, off by default): on a backlogged reliable stream the packets are
+		// full whatever the envelope's padding, so it is sealed at its own size.
 		if b, ok := s.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
 			room = len(data) + s.codec.Overhead()
 		}
@@ -552,6 +552,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegFEC) {
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		session.fec.SetCoverMessages(true) // P6 (fec_cover.go)
+		if granted.bits.Has(NegRCG) {
+			session.fec.SetRepairGate(h3.gateState.Paused) // no repair for what rides the stream (gated_carriage.go)
+		}
 		defer session.fec.Close()
 	}
 	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
@@ -572,8 +575,13 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
 	var dup *relayDup
-	if _, h3 := conn.(*h3EnvelopeConn); h3 && granted.bits.Has(NegDup) {
-		dup = newRelayDup(func(message []byte) error { return session.send(Data, message) })
+	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegDup) {
+		dup = newRelayDup(func(message []byte) error {
+			if h3.gateState.On() {
+				return errDupGated // rcg: the stream delivers the original, a copy would be spent bytes
+			}
+			return session.send(Data, message)
+		})
 		dup.counter = h.dupCopies
 		defer dup.stop()
 	}

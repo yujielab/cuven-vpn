@@ -1,6 +1,13 @@
 import XCTest
 XCTMain([
     testCase([
+        ("testStoredSettingsMapOntoStops", ScreenControlsTests.testStoredSettingsMapOntoStops),
+        ("testEveryStopRoundTrips", ScreenControlsTests.testEveryStopRoundTrips),
+        ("testStopsWriteOnlyExistingValues", ScreenControlsTests.testStopsWriteOnlyExistingValues),
+        ("testAutomaticSwitch", ScreenControlsTests.testAutomaticSwitch),
+        ("testLimitsAndLines", ScreenControlsTests.testLimitsAndLines),
+    ]),
+    testCase([
         ("testThinSignatureWithTeamAndEntitlements", CodeSignatureTests.testThinSignatureWithTeamAndEntitlements),
         ("testCodeDirectoryBeforeTeamVersionHasNoTeam", CodeSignatureTests.testCodeDirectoryBeforeTeamVersionHasNoTeam),
         ("testFatFilePicksTheArm64Slice", CodeSignatureTests.testFatFilePicksTheArm64Slice),

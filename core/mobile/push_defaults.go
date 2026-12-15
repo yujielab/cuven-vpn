@@ -47,7 +47,7 @@ func pushTunnelCC() int64 {
 }
 
 // reliableGatedConfig reports whether a start asks the relay for gated reliable carriage (NEG rcg, wg/gated.go):
-// 智能 over HTTPS/3 only, unless the lab's CUVEN_LAB_OFF names "smart-rcg". 标准 has TCP 加速 and 高安全 asks rc;
+// 智能 over HTTPS/3 only, and only with the lab's opt-in: it is held, off by default (wg/gated.go says why). 标准 has TCP 加速 and 高安全 asks rc;
 // a legacy 智能 start runs as 高安全 and asks neither.
 func reliableGatedConfig(https3 bool, mode solomonEffective) bool {
 	return https3 && mode.smart && !mode.high && wg.SmartGatedCarriage()

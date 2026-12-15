@@ -59,6 +59,8 @@ enum StorageManifest {
     static let defaults: [DefaultsKey] = [
         DefaultsKey(name: "cuven.appearance", site: .app, title: "外观",
                     detail: "浅色、深色或跟随系统", holds: .setting),
+        DefaultsKey(name: "screen.romeAutomatic", site: .app, title: "智能模式（Cuven Rome）",
+                    detail: "Cuven Rome 是否由应用自动设置：开、关或未选择", holds: .setting),
         DefaultsKey(name: "RemovedSettingsNoticeShown", site: .app, title: "提示已读",
                     detail: "是否看过「旧版设置已移除」的提示", holds: .setting),
         DefaultsKey(name: "PendingCredentialWipe", site: .app, title: "待完成的删除",

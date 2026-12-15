@@ -3,9 +3,11 @@ package romeclient
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/netip"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -386,5 +388,255 @@ func TestWindowRefRebind(t *testing.T) {
 	second.settingsSeen.Store(true)
 	if l, known := ref.limit(); !known || l != 3<<20 {
 		t.Fatalf("limit %d known=%v, want the adopting attachment's", l, known)
+	}
+}
+
+// memTickets is a ticket store that hands out what was put in, newest first, each once.
+type memTickets struct {
+	noTickets
+	mu   sync.Mutex
+	held []rome.TicketCapsule
+}
+
+func (m *memTickets) Put(t rome.TicketCapsule) {
+	m.mu.Lock()
+	m.held = append(m.held, t)
+	m.mu.Unlock()
+}
+
+func (m *memTickets) Take() (*rome.TicketCapsule, *EarlyState, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.held) == 0 {
+		return nil, nil, false
+	}
+	t := m.held[len(m.held)-1]
+	m.held = m.held[:len(m.held)-1]
+	return &t, nil, true
+}
+
+// request returns the next connection of kind the dials return and the session request on it, unanswered.
+func (r *coldRig) request(t *testing.T, kind CarrierKind) (*raceCarrier, *fakeStream) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case c := <-r.d.made:
+			if c.kind != kind {
+				continue
+			}
+			select {
+			case ctrl := <-c.opened:
+				return c, ctrl
+			case <-c.done:
+				continue
+			case <-deadline:
+				t.Fatalf("no session request on the %v connection", kind)
+			}
+		case <-deadline:
+			t.Fatalf("no %v connection", kind)
+		}
+	}
+}
+
+func authType(t *testing.T, ctrl *fakeStream) byte {
+	t.Helper()
+	a, err := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.Type
+}
+
+// The relay's ROME_TICKET follows the session's 200 in a flush of its own and can be late. The return to Q waits
+// for the ticket issued on the T attachment (a bounded time) and logs in with it, so the server resumes the session
+// on Q; it does not go out at once with the key, which would start a new session.
+func TestColdReturnWaitsForTheTicket(t *testing.T) {
+	r := newColdRig(t, map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 700 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	})
+	exp.Set("recover-return-q=5000")
+	link, _ := testLink(t)
+	link.Hosts, link.Port = []netip.Addr{raceA.Addr()}, raceA.Port()
+	store := &memTickets{}
+	s := New(Config{Link: link, Network: "1/en0", Tickets: store})
+	t.Cleanup(func() { s.Close() })
+	began := time.Now()
+	go func() { _ = s.Start(context.Background()) }()
+	_, tctrl := r.request(t, CarrierT)
+	if typ := authType(t, tctrl); typ != rome.AuthKey {
+		t.Fatalf("the first login is of type %d, want the key's", typ)
+	}
+	answer(tctrl, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, tctrl.upR) }()
+	waitFor(t, 5*time.Second, func() bool { return s.Stats().Carrier == CarrierT })
+	// The ticket arrives 200 ms after the losing Q connected (the proof), inside the wait's bound.
+	ticketAt := began.Add(900 * time.Millisecond)
+	go func() {
+		time.Sleep(time.Until(ticketAt))
+		_, _ = tctrl.downW.Write(rome.AppendTicket(nil, &rome.TicketCapsule{Lifetime: 3600, Ticket: []byte("names the session")}))
+	}()
+	_, qctrl := r.request(t, CarrierQ)
+	if at := time.Now(); at.Before(ticketAt) {
+		t.Fatalf("the return's session request left %v before the ticket arrived", ticketAt.Sub(at))
+	}
+	if typ := authType(t, qctrl); typ != rome.AuthTicket {
+		t.Fatalf("the return logged in with type %d, want the ticket's (%d)", typ, rome.AuthTicket)
+	}
+	h := http.Header{}
+	h.Set(rome.HeaderResumed, "?1")
+	qctrl.response <- &http.Response{StatusCode: http.StatusOK, Header: h}
+	waitFor(t, 5*time.Second, func() bool { return s.Stats().Carrier == CarrierQ })
+	s.mu.Lock()
+	resumed := s.att != nil && s.att.resumed
+	s.mu.Unlock()
+	if !resumed {
+		t.Fatal("the session on Q is not the resumed one")
+	}
+}
+
+// The wait is bounded: when no ticket comes, a session with nothing to lose still returns, with the key, after
+// about a round trip and 200 ms (500 ms with no round trip remembered), not at once and not never.
+func TestColdReturnTicketWaitBounded(t *testing.T) {
+	r := newColdRig(t, map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 700 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	})
+	exp.Set("recover-return-q=5000")
+	link, _ := testLink(t)
+	link.Hosts, link.Port = []netip.Addr{raceA.Addr()}, raceA.Port()
+	s := New(Config{Link: link, Network: "1/en0", Tickets: &memTickets{}})
+	t.Cleanup(func() { s.Close() })
+	began := time.Now()
+	go func() { _ = s.Start(context.Background()) }()
+	_, tctrl := r.request(t, CarrierT)
+	answer(tctrl, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, tctrl.upR) }()
+	_, qctrl := r.request(t, CarrierQ)
+	waited := time.Since(began) - 700*time.Millisecond // since the losing Q connected
+	if waited < 400*time.Millisecond || waited > 1200*time.Millisecond {
+		t.Fatalf("the return left %v after QUIC was proven, want about 500 ms (the ticket wait's bound)", waited)
+	}
+	if typ := authType(t, qctrl); typ != rome.AuthKey {
+		t.Fatalf("without a ticket the return logged in with type %d, want the key's", typ)
+	}
+	answer(qctrl, http.StatusOK)
+	waitFor(t, 5*time.Second, func() bool { return s.Stats().Carrier == CarrierQ })
+}
+
+// A path change within the race's grace: the Q connection that then completes belongs to the network the session
+// left. It is closed, not kept, and proves nothing about the new network: no return try follows on its account.
+func TestColdReturnIgnoresTheOldPathsQ(t *testing.T) {
+	r := newColdRig(t, map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 700 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	})
+	go func() { _ = r.s.Start(context.Background()) }()
+	_, tctrl := r.request(t, CarrierT)
+	answer(tctrl, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, tctrl.upR) }()
+	r.waitCarrier(t, CarrierT)
+	r.s.forgetQUIC() // the path changed while the race's Q is still dialing
+	// The old race's Q connects at 700 ms: it must be closed.
+	var q *raceCarrier
+	select {
+	case q = <-r.d.made:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the race's Q never connected")
+	}
+	if q.kind != CarrierQ {
+		t.Fatalf("a %v connection, want the race's Q", q.kind)
+	}
+	select {
+	case <-q.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the old path's Q connection was kept")
+	}
+	select {
+	case <-q.opened:
+		t.Fatal("a session request went out on the old path's Q connection")
+	default:
+	}
+	select {
+	case <-r.s.quicProof():
+		t.Fatal("the old path's Q proved QUIC for the new path")
+	default:
+	}
+	time.Sleep(600 * time.Millisecond) // six times the first try's wait
+	if ks := r.kinds(); !slices.Equal(ks, []CarrierKind{CarrierQ, CarrierT}) || r.s.Stats().Carrier != CarrierT {
+		t.Fatalf("dials %v, carrier %v: want the race's two dials and T", ks, r.s.Stats().Carrier)
+	}
+}
+
+// An unheard 0-RTT flight buys returnTries tries on Q for the network, not for every T attachment: on a network
+// that does block QUIC the tries stop after returnTries in all, however often carrier T is re-attached.
+func TestUnheardTriesBoundedPerNetwork(t *testing.T) {
+	exp.Set("recover-return-q=100")
+	t.Cleanup(func() { exp.Set("") })
+	savedMemory := carrierMemory
+	carrierMemory = &netpath.CarrierMemory{}
+	t.Cleanup(func() { carrierMemory = savedMemory })
+	link, _ := testLink(t)
+	early := unheardQ{earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}}
+	var mu sync.Mutex
+	qTries, dial := 0, 0
+	ts := make(chan *fakeCarrier, 8)
+	saved := dialRace
+	dialRace = func(_ context.Context, cfg *Config, _ tls.ClientSessionCache, _ *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dial++
+		if dial == 1 {
+			return early, nil
+		}
+		if slices.Equal(carrierOrder(cfg), []CarrierKind{CarrierQ}) {
+			qTries++
+			return nil, errQ // QUIC is blocked here: every return try fails
+		}
+		tc := newFakeCarrier()
+		ts <- tc
+		return tc, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	tries := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return qTries
+	}
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	onT := func() *fakeCarrier {
+		t.Helper()
+		select {
+		case tc := <-ts:
+			select {
+			case ctrl := <-tc.opened:
+				answer(ctrl, http.StatusOK)
+				go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			case <-time.After(5 * time.Second):
+				t.Fatal("no session request on T")
+			}
+			return tc
+		case <-time.After(10 * time.Second):
+			t.Fatal("carrier T was not dialed")
+			return nil
+		}
+	}
+	// Three T attachments in a row, each cut after its first two tries (100 and 200 ms after its install).
+	for range 3 {
+		tc := onT()
+		before := tries()
+		waitFor(t, 5*time.Second, func() bool { return tries() >= min(before+2, returnTries) })
+		_ = tc.Close()
+	}
+	last := onT()
+	defer last.Close()
+	// The fourth attachment has nothing left: 2 + 2 + 2 tries were the network's six.
+	time.Sleep(time.Second)
+	if n := tries(); n != returnTries {
+		t.Fatalf("%d return tries on Q across four T attachments, want %d in all", n, returnTries)
 	}
 }

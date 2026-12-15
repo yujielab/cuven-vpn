@@ -2,8 +2,10 @@ package mobile
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
@@ -130,100 +132,169 @@ func TestProcsGovernorResume(t *testing.T) {
 	}
 }
 
-// The runner: procs=auto puts the process on one P and holds no timer until a packet is noted; with traffic and a
-// busy meter it promotes to the prior value; the last release restores it. procs=N decides over the governor.
+// The runner, in virtual time (synctest) with the sampler's real period and timer: procs=auto puts the process on
+// one P and holds no timer until a packet is noted; with traffic and a busy meter it promotes to the prior value
+// after exactly the hot time; once the traffic stops it samples on to the demotion and then parks; the last release
+// restores the prior value. procs=N decides over the governor. Nothing here waits on the wall clock.
 func TestRomeProcsAuto(t *testing.T) {
 	before := runtime.GOMAXPROCS(0)
 	if before < 2 {
 		before = 4
 		runtime.GOMAXPROCS(before)
 	}
-	var cpu atomic.Int64 // the injected meter, advanced by the injected clock at load cores
-	var clock atomic.Int64
-	var load atomic.Int64 // per mille of a core
-	base := time.Unix(2_000, 0)
-	oldEvery, oldNow, oldCPU := procsAutoEvery, procsAutoNow, procsAutoCPU
-	procsAutoEvery = 5 * time.Millisecond
-	procsAutoNow = func() time.Time { // each look is one second later
-		cpu.Add(load.Load() * int64(time.Millisecond))
-		return base.Add(time.Duration(clock.Add(1)) * time.Second)
+	oldNow, oldCPU := procsAutoNow, procsAutoCPU
+	// Whatever happens below, no holder and no governor outlive the test, and GOMAXPROCS is as it was.
+	var releases []func()
+	hold := func() func() {
+		r := romeProcsAcquire()
+		releases = append(releases, r)
+		return r
 	}
-	procsAutoCPU = func() time.Duration { return time.Duration(cpu.Load()) }
-	t.Cleanup(func() {
+	defer func() {
+		for _, r := range releases {
+			r() // idempotent
+		}
 		exp.Set("")
+		procsAutoNow, procsAutoCPU = oldNow, oldCPU
 		runtime.GOMAXPROCS(before)
-		procsAutoEvery, procsAutoNow, procsAutoCPU = oldEvery, oldNow, oldCPU
+	}()
+
+	synctest.Test(t, func(t *testing.T) {
+		defer func() { // a Fatal leaves the bubble only after the governor's goroutine has ended
+			for _, r := range releases {
+				r()
+			}
+		}()
+		// The injected CPU meter: the process burns load cores of the bubble's virtual time.
+		var mu sync.Mutex
+		var burned time.Duration
+		var load float64
+		since := time.Now()
+		meter := func() time.Duration {
+			now := time.Now()
+			burned += time.Duration(load * float64(now.Sub(since)))
+			since = now
+			return burned
+		}
+		setLoad := func(cores float64) {
+			mu.Lock()
+			meter()
+			load = cores
+			mu.Unlock()
+		}
+		procsAutoNow = time.Now
+		procsAutoCPU = func() time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return meter()
+		}
+		// Traffic: a packet every 400 ms while on, so every one-second sample has seen one.
+		var traffic atomic.Bool
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(400 * time.Millisecond):
+					if traffic.Load() {
+						procsNote()
+					}
+				}
+			}
+		}()
+
+		exp.Set("procs=auto")
+		first := hold()
+		second := hold()
+		if got := runtime.GOMAXPROCS(0); got != 1 {
+			t.Fatalf("procs=auto: GOMAXPROCS %d, want 1", got)
+		}
+		r := procsAuto.Load()
+		if r == nil {
+			t.Fatal("no governor runs")
+		}
+		// Idle for an hour, the meter busy with something else: no timer fires and no promotion.
+		setLoad(1)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := r.fires.Load(); got != 0 {
+			t.Fatalf("%d timer fires on a tunnel that carried nothing", got)
+		}
+		if got := runtime.GOMAXPROCS(0); got != 1 {
+			t.Fatalf("promoted to %d without a packet", got)
+		}
+
+		// Traffic at a full core. The first packet (400 ms in) takes the baseline; the samples 1 s and 2 s later
+		// make the hot time, and the dwell since the start is long past.
+		traffic.Store(true)
+		time.Sleep(400*time.Millisecond + procsAutoHot - time.Millisecond)
+		synctest.Wait()
+		if got := runtime.GOMAXPROCS(0); got != 1 {
+			t.Fatalf("promoted to %d before %v at a full core", got, procsAutoHot)
+		}
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		if got := runtime.GOMAXPROCS(0); got != before {
+			t.Fatalf("%v at a full core: GOMAXPROCS %d, want %d (fires %d)", procsAutoHot, got, before, r.fires.Load())
+		}
+		if got := r.fires.Load(); got != 2 {
+			t.Fatalf("%d timer fires to the promotion, want 2", got)
+		}
+
+		// The traffic stops and the process cools, 1 ms after the promoting sample: the sampler runs on, with no
+		// packet, to the demotion at the tenth cool sample (the cool time after the promoting one), and then parks.
+		traffic.Store(false)
+		setLoad(0)
+		time.Sleep(procsAutoCool - 2*time.Millisecond)
+		synctest.Wait()
+		if got := runtime.GOMAXPROCS(0); got != before {
+			t.Fatalf("demoted to %d before %v cool", got, procsAutoCool)
+		}
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		if got := runtime.GOMAXPROCS(0); got != 1 {
+			t.Fatalf("%v cool: GOMAXPROCS %d, want 1", procsAutoCool, got)
+		}
+		time.Sleep(2 * procsAutoPeriod) // the tick under way
+		synctest.Wait()
+		parkedAt := r.fires.Load()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := r.fires.Load() - parkedAt; got != 0 {
+			t.Fatalf("%d timer fires after the demotion with no traffic", got)
+		}
+
+		first()
+		first() // idempotent
+		if procsAuto.Load() == nil || runtime.GOMAXPROCS(0) != 1 {
+			t.Fatal("the governor stopped while a backend still runs")
+		}
+		second()
+		if got := runtime.GOMAXPROCS(0); got != before || procsAuto.Load() != nil {
+			t.Fatalf("after the last backend: GOMAXPROCS %d, want %d (governor %v)", got, before, procsAuto.Load() != nil)
+		}
+		procsNote() // no governor: nothing happens
+
+		// procs=N decides: no governor, and one named beside a running governor ends it.
+		exp.Set("procs=2")
+		fixed := hold()
+		if got := runtime.GOMAXPROCS(0); got != 2 || procsAuto.Load() != nil {
+			t.Fatalf("procs=2: GOMAXPROCS %d, governor %v", got, procsAuto.Load() != nil)
+		}
+		fixed()
+		exp.Set("procs=auto")
+		auto := hold()
+		exp.Set("procs=3")
+		fixed = hold()
+		if got := runtime.GOMAXPROCS(0); got != 3 || procsAuto.Load() != nil {
+			t.Fatalf("procs=3 beside the governor: GOMAXPROCS %d, governor %v", got, procsAuto.Load() != nil)
+		}
+		auto()
+		fixed()
+		if got := runtime.GOMAXPROCS(0); got != before {
+			t.Fatalf("after all: GOMAXPROCS %d, want %d", got, before)
+		}
 	})
-
-	exp.Set("procs=auto")
-	first := romeProcsAcquire()
-	second := romeProcsAcquire()
-	if got := runtime.GOMAXPROCS(0); got != 1 {
-		t.Fatalf("procs=auto: GOMAXPROCS %d, want 1", got)
-	}
-	r := procsAuto.Load()
-	if r == nil {
-		t.Fatal("no governor runs")
-	}
-	// Idle: no timer fires, however long.
-	time.Sleep(20 * procsAutoEvery)
-	if got := r.fires.Load(); got != 0 {
-		t.Fatalf("%d timer fires on a tunnel that carried nothing", got)
-	}
-	// Traffic at a full core: promoted to the prior value.
-	load.Store(1000)
-	deadline := time.Now().Add(10 * time.Second)
-	for runtime.GOMAXPROCS(0) != before {
-		if time.Now().After(deadline) {
-			t.Fatalf("never promoted: GOMAXPROCS %d, fires %d", runtime.GOMAXPROCS(0), r.fires.Load())
-		}
-		procsNote()
-		time.Sleep(procsAutoEvery)
-	}
-	// The traffic stops: the sampler runs on to the demotion, then parks.
-	load.Store(0)
-	deadline = time.Now().Add(10 * time.Second)
-	for runtime.GOMAXPROCS(0) != 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("never demoted: GOMAXPROCS %d", runtime.GOMAXPROCS(0))
-		}
-		time.Sleep(procsAutoEvery)
-	}
-	time.Sleep(5 * procsAutoEvery) // the tick under way
-	parkedAt := r.fires.Load()
-	time.Sleep(20 * procsAutoEvery)
-	if got := r.fires.Load() - parkedAt; got != 0 {
-		t.Fatalf("%d timer fires after the demotion with no traffic", got)
-	}
-
-	first()
-	first() // idempotent
-	if procsAuto.Load() == nil || runtime.GOMAXPROCS(0) != 1 {
-		t.Fatal("the governor stopped while a backend still runs")
-	}
-	second()
-	if got := runtime.GOMAXPROCS(0); got != before || procsAuto.Load() != nil {
-		t.Fatalf("after the last backend: GOMAXPROCS %d, want %d (governor %v)", got, before, procsAuto.Load() != nil)
-	}
-	procsNote() // no governor: nothing happens
-
-	// procs=N decides: no governor, and one named beside a running governor ends it.
-	exp.Set("procs=2")
-	fixed := romeProcsAcquire()
-	if got := runtime.GOMAXPROCS(0); got != 2 || procsAuto.Load() != nil {
-		t.Fatalf("procs=2: GOMAXPROCS %d, governor %v", got, procsAuto.Load() != nil)
-	}
-	fixed()
-	exp.Set("procs=auto")
-	auto := romeProcsAcquire()
-	exp.Set("procs=3")
-	fixed = romeProcsAcquire()
-	if got := runtime.GOMAXPROCS(0); got != 3 || procsAuto.Load() != nil {
-		t.Fatalf("procs=3 beside the governor: GOMAXPROCS %d, governor %v", got, procsAuto.Load() != nil)
-	}
-	auto()
-	fixed()
-	if got := runtime.GOMAXPROCS(0); got != before {
-		t.Fatalf("after all: GOMAXPROCS %d, want %d", got, before)
-	}
 }

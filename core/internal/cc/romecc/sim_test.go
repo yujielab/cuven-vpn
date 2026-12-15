@@ -52,6 +52,8 @@ type simFlow struct {
 	ptoBackoff   uint
 	budget       float64 // the model's own pacer, for a controller that does not pace itself
 	budgetAt     time.Duration
+	// src, when set, is the application in front of the sender (gate_sim_test.go); nil: always data to send.
+	src *simSource
 	// Receiver.
 	rcvLargest   int64
 	rcvLargestAt time.Duration
@@ -225,7 +227,13 @@ func (s *sim) wake(f *simFlow, at time.Duration) {
 
 func (s *sim) trySend(f *simFlow) {
 	now := s.at(s.now)
+	if f.src != nil {
+		f.src.observe(s, f)
+	}
 	for f.ctrl.CanSend(f.inflight) {
+		if f.src != nil && !f.src.ready(s, f) {
+			return
+		}
 		if sp, ok := f.ctrl.(congestion.SelfPacing); ok {
 			if !sp.HasPacingBudget(now) {
 				t := sp.TimeUntilSend()
@@ -249,6 +257,9 @@ func (s *sim) trySend(f *simFlow) {
 			f.budget -= float64(f.mss)
 		}
 		s.send(f)
+		if f.src != nil {
+			f.src.took(s, f)
+		}
 	}
 }
 

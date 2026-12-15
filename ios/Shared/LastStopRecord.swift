@@ -74,7 +74,7 @@ struct LastStopRecord: Codable, Equatable, Sendable {
         case 4: "iOS 没有接受 VPN 设置。请重试。"
         case 5: "连接已断开。请重新连接。"
         case 7: "连接已取消。"
-        case 9: "读不到连接密钥。请在「设置 › 诊断」查看原因。"
+        case 9: "读不到连接密钥。请在「其它 › 关于 › 诊断」查看原因。"
         default: "连接出错。请重新连接。"
         }
     }

@@ -287,7 +287,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_UDP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_CONNTRACK_TIMEOUT=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_UDP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -302,7 +302,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | udp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | conntrack_timeout | flow_duplication | tcp_termination | udp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -340,6 +340,7 @@ load_settings() {
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
+        conntrack_timeout) S_CONNTRACK_TIMEOUT=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
         udp_termination) S_UDP_TERM=$value ;;
@@ -700,6 +701,15 @@ Options:
                     transfer counters about five minutes after its session
                     ends (otherwise the kernel keeps them until a reboot)
   --no-peer-scrub   keep them (the default)
+  --conntrack-timeout  privacy, HOST-WIDE: expire an idle established TCP
+                    connection's tracking entry sooner (after no traffic for
+                    ~2 h instead of the ~5-day default), for every program on
+                    the server, not only the relay (sets
+                    net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in
+                    /etc/sysctl.d/99-cuven.conf; the kernel default is 432000).
+                    Off by default: it is the operator's call because it changes
+                    the whole host
+  --no-conntrack-timeout  leave the kernel's conntrack timeout alone (the default)
   --flow-duplication  experimental: send one spaced copy of the messages
                     that start flows to clients that ask for it (their own
                     switch), within 3 % of the bytes sent; helps page loads
@@ -786,7 +796,7 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_UDP_TERM=0 OPT_NO_UDP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_CONNTRACK_TIMEOUT=0 OPT_NO_CONNTRACK_TIMEOUT=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_UDP_TERM=0 OPT_NO_UDP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
 OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
@@ -866,7 +876,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --udp-termination | --no-udp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --conntrack-timeout | --no-conntrack-timeout | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --udp-termination | --no-udp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -883,6 +893,8 @@ parse_args() {
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --peer-scrub) OPT_PEER_SCRUB=1 ;;
             --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
+            --conntrack-timeout) OPT_CONNTRACK_TIMEOUT=1 ;;
+            --no-conntrack-timeout) OPT_NO_CONNTRACK_TIMEOUT=1 ;;
             --flow-duplication) OPT_FLOW_DUP=1 ;;
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
             --tcp-termination) OPT_TCP_TERM=1 ;;
@@ -977,6 +989,7 @@ parse_args() {
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
+    ((OPT_CONNTRACK_TIMEOUT == 0 || OPT_NO_CONNTRACK_TIMEOUT == 0)) || usage_error "--conntrack-timeout and --no-conntrack-timeout cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
     ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
     ((OPT_UDP_TERM == 0 || OPT_NO_UDP_TERM == 0)) || usage_error "--udp-termination and --no-udp-termination cannot be combined"
@@ -1338,6 +1351,10 @@ resolve_options() {
     PEER_SCRUB=$S_PEER_SCRUB
     ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
     ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
+    # Off by default (host-wide, the operator's call); an existing install keeps its saved choice, a flag overrides.
+    CONNTRACK_TIMEOUT=$S_CONNTRACK_TIMEOUT
+    ((OPT_CONNTRACK_TIMEOUT == 0)) || CONNTRACK_TIMEOUT=1
+    ((OPT_NO_CONNTRACK_TIMEOUT == 0)) || CONNTRACK_TIMEOUT=0
     FLOW_DUP=$S_FLOW_DUP
     # LOSSY-E: a new install duplicates by default (only for clients that ask,
     # NEG dup); an existing install keeps its saved choice.
@@ -1714,7 +1731,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
-        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nconntrack_timeout=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$CONNTRACK_TIMEOUT" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nudp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$UDP_TERM" "$EARLY_DATA"
         printf 'extra_address=%s\n' "$EXTRA_ADDRESS"
@@ -1797,6 +1814,7 @@ congestion_modules() {
 # this lowers a value or replaces a setting someone chose.
 setup_sysctl() {
     local accept_ra='' buffers='' allowed='' modules='' qdisc default_cc bbr=0 fq=0 applied=1
+    local conntrack=${CONNTRACK_TIMEOUT:-0}
     if ((IPV6)) && [[ -n $EGRESS6 ]]; then
         # A path, not a dotted name: interface names can contain dots.
         accept_ra=$(cat "$PROC_SYS/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
@@ -1827,6 +1845,12 @@ setup_sysctl() {
         pfifo_fast | fq_codel | fq) fq=1 ;;
         esac
     fi
+    if ((conntrack)); then
+        # Load nf_conntrack now and at boot, so its timeout sysctl exists before systemd-sysctl applies the file;
+        # otherwise the kernel keeps its default until the firewall first loads the module.
+        modprobe nf_conntrack 2>/dev/null || true
+        modules=${modules:+$modules$'\n'}nf_conntrack
+    fi
     {
         printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven)\n'
         printf '# and tuning for its relay. cuvenctl uninstall removes this file.\n'
@@ -1845,6 +1869,12 @@ setup_sysctl() {
         fi
         printf '# A TCP carrier that pauses keeps its sending rate.\n'
         printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
+        if ((conntrack)); then
+            printf '# HOST-WIDE (operator opt-in, --conntrack-timeout): an idle established TCP connection (no traffic)\n'
+            printf '# stops being tracked after ~2 h instead of the ~5-day default, for every program on this host, not\n'
+            printf '# only the relay (the kernel default is 432000 s).\n'
+            printf 'net.netfilter.nf_conntrack_tcp_timeout_established = 7440\n'
+        fi
         if [[ -n $allowed ]]; then
             printf '# The relay chooses BBR for its own TCP sockets; other programs keep the default.\n'
             printf 'net.ipv4.tcp_allowed_congestion_control = %s\n' "$allowed"
@@ -1857,9 +1887,10 @@ setup_sysctl() {
     if [[ -n $modules ]]; then
         mkdir -p "${MODULES_FILE%/*}"
         {
-            printf '# Written by cuven-install.sh: the congestion controls that %s allows (tcp_bbr for\n' \
+            printf '# Written by cuven-install.sh: kernel modules loaded before systemd-sysctl applies %s (the\n' \
                 "${SYSCTL_FILE##*/}"
-            printf '# the Cuven relay), loaded before it applies. cuvenctl uninstall removes this file.\n'
+            printf '# congestion controls it allows, tcp_bbr for the relay; nf_conntrack with --conntrack-timeout).\n'
+            printf '# cuvenctl uninstall removes this file.\n'
             printf '%s\n' "$modules"
         } | write_file "$MODULES_FILE" 0644 root:root || die "could not write $MODULES_FILE"
     else
@@ -2867,6 +2898,9 @@ main() {
     fi
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
+    fi
+    if ((CONNTRACK_TIMEOUT)); then
+        log "Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in $SYSCTL_FILE — every program on this server drops an idle established TCP connection's tracking entry after ~2 h of no traffic, not the ~5-day default, and not only the relay; --no-conntrack-timeout removes it."
     fi
     if ((TCP_TERM)); then
         log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."

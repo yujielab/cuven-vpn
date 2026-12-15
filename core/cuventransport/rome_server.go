@@ -345,7 +345,9 @@ type romeConn struct {
 	losses flowcopy.Watch
 }
 
-// flowCopy makes a new flow's response stream send its start twice more when the flow is armed (flowcopy.Arm:
+// flowCopy makes a new flow's response stream send its start in at most flowcopy.Copies more packets (one frame
+// each, with the stream's first bytes sent by then: the 200, and the answer's first bytes when they follow within
+// the spacing) when the flow is armed (flowcopy.Arm:
 // flowcopy-relay, a completed handshake, and a loss this connection declared in the last flowcopy.Window, or the
 // lab's flowcopy-always). Call it before the stream's first write (the 200).
 func (rc *romeConn) flowCopy(str *http3.Stream) {
@@ -365,6 +367,7 @@ func (rc *romeConn) flowCopy(str *http3.Stream) {
 	if q := str.QUICStream(); q != nil {
 		q.SetRepeat(flowcopy.Below, FlowDupSpacing, flowcopy.Busy)
 		q.SetRepeatCopies(flowcopy.Copies)
+		q.SetRepeatWhole(true)
 		flowcopy.RelayArmed.Add(1)
 	}
 }

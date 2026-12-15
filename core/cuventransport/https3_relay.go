@@ -1586,6 +1586,8 @@ type h3EnvelopeConn struct {
 	// gated: the session was granted rcg (gated_carriage.go): data envelopes ride the stream while the download is
 	// lossy and backlogged.
 	gated atomic.Bool
+	// gateState is the writer's lane now, for the session's loss repair and flow-start copies (GatedState).
+	gateState GatedState
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
 	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
@@ -1716,24 +1718,31 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	var gate *GatedMeter // rcg (gated_carriage.go); nil: not granted
 	var gateStats func() GatedStats
 	if c.gated.Load() && c.conn != nil {
-		gate, gateStats = NewGatedMeter(), ConnGatedStats(c.conn, c.queue.DataQueued)
+		gate, gateStats = NewGatedMeter(), ConnGatedStats(c.conn)
 	}
+	gateStream, _ := any(c.stream).(ReliableStream)
+	gatedNow := false // the lane of the envelope before this one
 	for {
 		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
-		gatedNow := false
 		if gate != nil {
-			if !cover {
-				gate.Note(len(envelope))
+			// The sender's own state (gatemeter): on the stream lane its unsent bytes, on the DATAGRAM lane a send
+			// queue that is not empty although the writer just took from it.
+			busy := c.queue.DataQueued() > 0
+			if gatedNow {
+				busy = gateStream != nil && gateStream.UnsentBytes() >= GatedStreamBusy
 			}
-			gatedNow = gate.Reliable(time.Now(), gateStats)
+			now := time.Now()
+			gate.Busy(now, busy)
+			gatedNow = gate.Reliable(now, gateStats)
+			c.gateState.Set(gatedNow, gate.Loss())
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
 			rtt := c.conn.ConnectionStats().SmoothedRTT
-			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() || gatedNow {
+			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() {
 				rtt *= time.Duration(ReliableAQMScale()) // the inner round trip behind loss recovery (reliable_carriage.go)
 			}
 			c.queue.SetRTT(rtt)

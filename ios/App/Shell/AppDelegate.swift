@@ -74,11 +74,7 @@ final class ShellNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?) {
         Task { @MainActor in
-            let router = AppRouter.shared
-            var path = NavigationPath()
-            path.append(NotificationSettingsRoute.notifications)
-            router.settingsPath = path
-            router.select(.settings)
+            AppRouter.shared.showNotificationSettings()
         }
     }
 }

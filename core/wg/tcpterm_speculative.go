@@ -70,6 +70,9 @@ type termSpec struct {
 	carrier *https3Carrier
 	// streams are the speculative streams whose answer has not been read: a refusal cancels them.
 	streams map[*http3.RequestStream]struct{}
+	// slot is the connection's second flight datagram, which a stream opened before it left waits for
+	// (flight_slot.go); nil without the browser flight.
+	slot *flightSlot
 }
 
 // earlyReady reports whether a tunnel with cfg may return from Open before its first carrier is authorized, and
@@ -106,7 +109,7 @@ func (t *tcpTerm) speculate(p *https3Pending) *termSpec {
 		return nil
 	}
 	spec := &termSpec{conn: connection, client: p.client, authorization: authorization,
-		path: cuventransport.ConnectUDPPathForKey(t.relayKey), streams: map[*http3.RequestStream]struct{}{}}
+		path: cuventransport.ConnectUDPPathForKey(t.relayKey), streams: map[*http3.RequestStream]struct{}{}, slot: p.slot}
 	if old := t.spec.Swap(spec); old != nil {
 		old.refuse() // an earlier attempt's connection (another address, a retried race)
 	}
