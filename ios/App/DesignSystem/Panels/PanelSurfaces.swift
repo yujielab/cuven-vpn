@@ -20,6 +20,8 @@ struct PanelPage<Banner: View, Content: View>: View {
 
     @State private var titleUnderBar = false
     @State private var barBottom: CGFloat = 0
+    /// Opened in place inside the one screen's 「其它」 (`FoldedPage`): no scroll view, header or bar title of its own.
+    @Environment(\.panelPageInline) private var inline
 
     init(_ title: String, eyebrow: String? = nil, description: String? = nil,
          level: PanelPageHeader.Level = .sub,
@@ -30,6 +32,19 @@ struct PanelPage<Banner: View, Content: View>: View {
     }
 
     var body: some View {
+        if inline {
+            VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
+                Group { banner }
+                    .padding(.bottom, PanelMetrics.bannerGap - PanelMetrics.sectionGap)
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            page
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             // Header, banners and sections share one 24 pt rhythm. A Group passes its modifier
             // to each banner, so a banner is followed by 16 pt (VISUAL11 §3.3) and no banner
@@ -51,6 +66,18 @@ struct PanelPage<Banner: View, Content: View>: View {
         .background(CuvenColor.panelCanvas.ignoresSafeArea())
         .modifier(PanelInlineTitle(title: header.title, shown: titleUnderBar))
         .cuvenSoftScrollEdges(bottom: true)
+    }
+}
+
+private struct PanelPageInlineKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// A `PanelPage` shown in place inside another screen (APP.md: one screen, folded rows).
+    var panelPageInline: Bool {
+        get { self[PanelPageInlineKey.self] }
+        set { self[PanelPageInlineKey.self] = newValue }
     }
 }
 
