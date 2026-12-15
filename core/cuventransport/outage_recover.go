@@ -71,8 +71,10 @@ func (c *coverSilence) silent(stats quic.ConnectionStats, now time.Time) bool {
 // solomonProbeOnHeard arms the reactive probe (quic-go patch 58; cuven-wg-relay -quic-probe-heard, on by default) on
 // the connection of an authorized Cuven Solomon session: the first 1-RTT packet heard from the client while this
 // side's PTOs run is answered with one probe at once, instead of at the backed-off timer. Unlike the probe ceiling
-// it changes nothing a silent client (or an observer who blackholes the flow) sees: the timer, its doubling and its
-// probes are quic-go's. Every other connection of the listener (visitors, the decoy, probers, Rome) stays as
+// it leaves the timer alone: a client that is silent (a flow blackholed both ways) is probed at quic-go's times and
+// in quic-go's number. It is not invisible: an active observer who drops only relay → client while the client keeps
+// sending sees this relay answer with one probe per PTO interval at once, where stock quic-go waits for its timer
+// (README 仍可被观察的信息). Every other connection of the listener (visitors, the decoy, probers, Rome) stays as
 // upstream: the listener's Config.ProbeOnHeard is false and only this call arms a connection.
 func solomonProbeOnHeard(conn *quic.Conn, enabled bool) {
 	if conn != nil && enabled {

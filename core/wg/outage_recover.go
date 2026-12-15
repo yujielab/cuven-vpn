@@ -48,8 +48,8 @@ var quicProbeSplit atomic.Bool
 func SetQUICProbeSplit(on bool) { quicProbeSplit.Store(on) }
 
 // probeOnHeard is the reactive probe (R20, quic-go patch 58; built in, CUVEN_LAB_OFF name "probe-heard"). It is the
-// part of outage recovery that changes nothing a silent path sees: the PTO timer and its probes stay quic-go's. Two
-// events send one probe at once, at most one per PTO and only while PTOs run with data outstanding:
+// part of outage recovery that leaves the PTO timer alone: its expiries and their probes stay quic-go's. Two events
+// send one extra probe at once, at most one per PTO interval and only while PTOs run with data outstanding:
 //   - the first 1-RTT packet heard from the relay (the relay's own probe, or its answer to ours);
 //   - an OS path event that says a network is available (carrierManager.networkChanged → probePathEvent): the
 //     client usually learns that the path is back before either end's backed-off timer fires.
@@ -59,6 +59,14 @@ func SetQUICProbeSplit(on bool) { quicProbeSplit.Store(on) }
 // running download): the first new byte came 4.6 s after the path's return; with the probe-on-heard half alone
 // 0.8–4.2 s, whichever end's timer fired first. The path event is what removes that wait on a device; it has not
 // been measured.
+//
+// What an observer can see (README 仍可被观察的信息, SOLOMON.md):
+//   - With neither event, nothing: the same probes at the same times as quic-go.
+//   - A path event while the path is in fact still dead puts one packet on the wire that quic-go would not send
+//     (the timer-driven probes after it keep their times).
+//   - An active observer who drops only one direction sees the blocked end answer the other's packets with one
+//     probe per PTO interval at once: relay → client dropped while the client keeps sending makes the relay probe,
+//     and the reverse makes the client probe. Stock quic-go would stay silent until its timer.
 var probeOnHeard atomic.Bool
 
 // applyProbeCeiling sets the outage-recovery switches on a carrier's QUIC configuration.

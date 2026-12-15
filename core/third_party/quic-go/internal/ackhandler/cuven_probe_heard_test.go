@@ -127,3 +127,65 @@ func TestProbeOnHeardArmedLater(t *testing.T) {
 		t.Fatal("no probe after the connection armed the switch")
 	}
 }
+
+// Cuven: patch 58. A reactive probe on a path that is still dead (ProbeNow from a path event that was wrong) adds
+// its one packet and moves nothing else: the timer-driven probes that follow leave at upstream's times, in
+// upstream's number.
+func TestProbeNowLeavesTheTimerAlone(t *testing.T) {
+	const outage = 60 * time.Second
+	_, run, _ := probeOutage(t, nil)
+	upstream := run(outage)
+
+	h, run, start := probeOutage(t, armHeard)
+	got := run(4 * time.Second)
+	event := start.Add(4*time.Second + 300*time.Millisecond) // between two PTOs
+	due := h.GetLossDetectionTimeout()
+	if !h.ProbeNow() || h.SendMode(event) != SendPTOAppData {
+		t.Fatal("ProbeNow queued no probe")
+	}
+	h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
+	pn := h.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	h.SentPacket(event, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}},
+		protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
+	if h.SendMode(event) == SendPTOAppData {
+		t.Fatal("the event sent more than one probe")
+	}
+	if after := h.GetLossDetectionTimeout(); after != due {
+		t.Fatalf("the reactive probe moved the next PTO by %v", after.Sub(due))
+	}
+	got = append(got, run(outage)...)
+	if !slices.Equal(got, upstream) {
+		t.Fatalf("timer-driven probes after a reactive probe at %v, upstream at %v", got, upstream)
+	}
+}
+
+// Cuven: patch 58. An event that falls together with an expiring PTO adds nothing: the expiry sends upstream's
+// two packets, not three.
+func TestProbeNowWithAnExpiringPTO(t *testing.T) {
+	for _, name := range []string{"ProbeNow", "heard"} {
+		h, run, _ := probeOutage(t, armHeard)
+		run(4 * time.Second)
+		at := h.GetLossDetectionTimeout()
+		if name == "ProbeNow" { // the run loop applies the event, then the expired timer, in one pass
+			if !h.ProbeNow() {
+				t.Fatal("ProbeNow queued no probe")
+			}
+		} else {
+			h.ReceivedPacket(protocol.Encryption1RTT, at)
+		}
+		if err := h.OnLossDetectionTimeout(at); err != nil {
+			t.Fatal(err)
+		}
+		sent := 0
+		for h.SendMode(at) == SendPTOAppData {
+			h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
+			pn := h.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+			h.SentPacket(at, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}},
+				protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
+			sent++
+		}
+		if sent != 2 {
+			t.Fatalf("%s with an expiring PTO: %d probe packets, upstream sends 2", name, sent)
+		}
+	}
+}
