@@ -28,6 +28,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -650,8 +651,6 @@ type perfPath struct {
 	// configuration before they start (the controller lab's per-session
 	// controllers: the client's TunnelCC and the relay's NEG offer).
 	configure func(*Config, *cuventransport.RelayConfig)
-	// label, when set, is the row's name instead of the carrier's (the cost cell's A/B arms).
-	label string
 }
 
 // forward starts the impaired UDP path from front to relay.
@@ -683,9 +682,6 @@ func (p perfPath) tcpImpairs() (up, down perfImpair) {
 }
 
 func (p perfPath) name() string {
-	if p.label != "" {
-		return p.label
-	}
 	if p.carrier == CarrierNone {
 		return "wg"
 	}
@@ -875,7 +871,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 func perfBareClient(t *testing.T, clientKey, serverKey *ecdh.PrivateKey, psk []byte, server netip.AddrPort) *Tunnel {
 	t.Helper()
 	tun := newMemoryTUN(1280)
-	dev := device.NewDevice(tun, perfWireGuardBind(), device.NewLogger(device.LogLevelSilent, ""))
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	t.Cleanup(dev.Close)
 	err := dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\npreshared_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
 		hex.EncodeToString(clientKey.Bytes()), hex.EncodeToString(serverKey.PublicKey().Bytes()), hex.EncodeToString(psk), server))

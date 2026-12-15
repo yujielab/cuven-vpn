@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // Experimental features: the catalogue behind 设置 › 通用 › 实验性功能 (ROADMAP16 decision 30, owner decision D-05)
@@ -54,6 +56,9 @@ type experiment struct {
 	// Locked is what the app shows while one of them holds.
 	Excludes []string `json:"excludes"`
 	Locked   string   `json:"locked"`
+	// ModeExcludes is Excludes once the app has called SetSolomonMode (solomon_mode.go): 智能 no longer runs as
+	// 高安全, so rows that excluded it for that reason alone run in it. ExperimentalList fills it.
+	ModeExcludes []string `json:"modeExcludes"`
 	// Choices makes the row a picker rather than a switch: the first choice is today's behaviour and has no id;
 	// each other choice has an id of its own ("<feature id>-<choice>"), which the configuration saves and
 	// 对比测试's arm adds like a switch's id. At most one choice of a picker is on.
@@ -122,21 +127,7 @@ const experimentShaping = "shaping"
 
 // experiments is the catalogue. Features register themselves (registerExperiment) from their own files; the page
 // lists them by order.
-var experiments = []experiment{
-	{
-		ID:          experimentShaping,
-		Title:       "报文大小整形",
-		Detail:      "在默认填充之上由神经网络加大；模型无法加载时连接失败",
-		Info:        "先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否加大，报文不会小于默认填充。不改变时序和包数，效果未经验证。模型无法加载时连接失败。",
-		Memory:      "不保留任何数据：只读取内置或已启用的整形模型。",
-		Section:     experimentSectionConnection,
-		Requires:    []string{experimentNeedsCuven, experimentNeedsSmart},
-		RelayBit:    experimentNoRelayBit,
-		FailsClosed: true,
-		Profile:     true,
-		order:       10,
-	},
-}
+var experiments = []experiment{}
 
 // registerExperiment adds a feature to the catalogue, from an init function.
 func registerExperiment(e experiment) {
@@ -179,6 +170,7 @@ func ExperimentalList() string {
 	listed := []experiment{}
 	for _, e := range experiments {
 		if e.listed() {
+			e.ModeExcludes = e.modeExcludes()
 			listed = append(listed, e)
 		}
 	}
@@ -207,6 +199,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 	quiet()
 	experimentsSetMu.Lock()
 	defer experimentsSetMu.Unlock()
+	lastExperimentalSet.mu.Lock()
+	lastExperimentalSet.called, lastExperimentalSet.args = true, [3]string{saved, arm, conditions}
+	lastExperimentalSet.mu.Unlock()
 	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
 	met := map[string]bool{}
 	for c := range experimentIDs(conditions) {
@@ -214,12 +209,25 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			met[c] = true
 		}
 	}
+	// SetSolomonMode (solomon_mode.go): the mode is a condition too, the strictest one winning, and rows that
+	// excluded 智能 only because it ran as 高安全 run in it.
+	modeSet := solomonModeSet()
+	switch solomonMode.Load() {
+	case solomonModeHigh:
+		met[experimentHighSecurity] = true
+	case solomonModeSmart:
+		met[experimentNeedsSmart] = true
+	}
 	experimentsSmart.Store(met[experimentNeedsSmart])
+	experimentsHigh.Store(met[experimentHighSecurity])
 	active := map[string]bool{}
 	var on []string
 	for _, e := range experiments {
 		if e.Profile || !e.listed() {
 			continue
+		}
+		if modeSet {
+			e.Excludes = e.modeExcludes()
 		}
 		armable := e.Comparable && !e.FailsClosed && !met[experimentHighSecurity]
 		if e.Choices != nil {
@@ -236,8 +244,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
+		// A default row is off with its "no-<id>" or the lab's kill-switch (wg.LabOffEnv), which the app cannot set.
 		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) ||
-			(e.DefaultOn && experimentDefaults.Load() && !fromSaved["no-"+e.ID])
+			(e.DefaultOn && experimentDefaults.Load() && !fromSaved["no-"+e.ID] && !wg.BuiltinOff(e.ID))
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)

@@ -1,6 +1,9 @@
 package mobile
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // Stats' Rome fields: a Rome session reports its carrier ("q" or "t") and counters; Solomon, and Rome after a switch
 // to Solomon, report "" and -1 lost flows.
@@ -18,7 +21,12 @@ func TestStatsRomeFields(t *testing.T) {
 	if err := e.StartRome(link, 1280, false, false); err != nil {
 		t.Fatal(err)
 	}
+	// With pipelining (built in) StartRome returns once the session request is written; the carrier shows once the
+	// 200 installs it.
 	st := e.Stats()
+	for deadline := time.Now().Add(5 * time.Second); st.RomeCarrier == "" && time.Now().Before(deadline); st = e.Stats() {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if st.RomeCarrier != "q" && st.RomeCarrier != "t" {
 		t.Fatalf("Rome: RomeCarrier %q, want q or t", st.RomeCarrier)
 	}

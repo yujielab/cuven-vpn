@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
-	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 // TestPerfCostCell is the paced cost cell: CPU seconds per GB of delivered inner traffic, for the relay and the
@@ -49,15 +48,6 @@ func TestPerfCostCell(t *testing.T) {
 		p := perfPath{carrier: carrier, level: cover.Off}
 		if perfSelected("CUVEN_PERF_CARRIERS", p.name()) {
 			paths = append(paths, p)
-		}
-	}
-	// R18 prototype arms, interleaved with the rows above (CUVEN_COST_ARMS, comma-separated): "direct" is HTTPS/3
-	// with Config.QUICDirectSend.
-	for arm := range strings.SplitSeq(os.Getenv("CUVEN_COST_ARMS"), ",") {
-		switch arm {
-		case "direct":
-			paths = append(paths, perfPath{carrier: CarrierHTTPS3, level: cover.Off, label: "https3-direct",
-				configure: func(cfg *Config, _ *cuventransport.RelayConfig) { cfg.QUICDirectSend = true }})
 		}
 	}
 	if len(paths) == 0 {

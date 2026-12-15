@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -141,6 +142,8 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	dueDataHooks []*ReceiveStream // Cuven: patch 51 (cuven_datahook.go)
+
 	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
 	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
 	cuvenNoDatagrams atomic.Bool
@@ -173,12 +176,17 @@ type Conn struct {
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
 	bypass    ccBypass // Cuven: patch 15
+	// Cuven: patch 37. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
+	// made before the handler was armed.
+	probeDemand, probeNoDemand atomic.Bool
 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
 	// loop; ccSetAt is when it last installed a controller that spends the
 	// interval, ccInstalled whether any was installed (run loop only).
 	ccRequests  chan ccRequest
 	ccSetAt     monotime.Time
 	ccInstalled bool
+	// Cuven: patch 36. ackDecimateReq carries EnableAckDecimation to the run loop.
+	ackDecimateReq atomic.Bool
 	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
 	resumeRequests chan resumeRequest
 
@@ -211,6 +219,22 @@ type Conn struct {
 	ctx                   context.Context
 	ctxCancel             context.CancelCauseFunc
 	handshakeCompleteChan chan struct{}
+
+	// Cuven: patch 55 (Config.FlightHold). flightHoldUntil is set while the first post-handshake flight is held
+	// (run loop only); flightRelease carries ReleaseFlight's sizes to the run loop; flightSent is closed once the
+	// released flight was sent (or nothing was held); flightPings is the number of PING packets still owed to the
+	// released sizes.
+	flightHoldUntil monotime.Time
+	flightRelease   chan []int
+	flightSent      chan struct{}
+	flightSentOnce  sync.Once
+	flightPings     int
+	flightPadPings  chan int
+	// flightStreamSeen is set when a STREAM frame arrives (patch 55's server rule: a hold armed by a datagram without
+	// 1-RTT stream data ends when that datagram is done).
+	flightStreamSeen bool
+	firstSentAt      time.Time // Cuven: patch 55, when a client queued its first datagram (Config.InitialGap)
+	initialGapDone   bool
 
 	undecryptablePackets          []receivedPacketWithChecksum // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithChecksum
@@ -350,6 +374,8 @@ var newConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	// Cuven: patch 37.
+	s.armProbeCeiling()
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
 	params := &wire.TransportParameters{
@@ -362,7 +388,7 @@ var newConnection = func(
 		MaxUniStreamNum:                 protocol.StreamNum(s.config.MaxIncomingUniStreams),
 		MaxAckDelay:                     ackhandler.MaxAckDelay + protocol.TimerGranularity,
 		AckDelayExponent:                protocol.AckDelayExponent,
-		MaxUDPPayloadSize:               protocol.MaxPacketBufferSize,
+		MaxUDPPayloadSize:               s.config.maxPacketSize(), // Cuven: patch 41
 		StatelessResetToken:             &statelessResetToken,
 		OriginalDestinationConnectionID: origDestConnID,
 		// For interoperability with quic-go versions before May 2023, this value must be set to a value
@@ -518,6 +544,8 @@ var newClientConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	// Cuven: patch 37.
+	s.armProbeCeiling()
 	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
 		if cwnd, rtt, ok := resume(); ok {
 			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
@@ -533,7 +561,7 @@ var newClientConnection = func(
 		MaxBidiStreamNum:               protocol.StreamNum(s.config.MaxIncomingStreams),
 		MaxUniStreamNum:                protocol.StreamNum(s.config.MaxIncomingUniStreams),
 		MaxAckDelay:                    ackhandler.MaxAckDelay + protocol.TimerGranularity,
-		MaxUDPPayloadSize:              protocol.MaxPacketBufferSize,
+		MaxUDPPayloadSize:              s.config.maxPacketSize(), // Cuven: patch 41
 		AckDelayExponent:               protocol.AckDelayExponent,
 		// For interoperability with quic-go versions before May 2023, this value must be set to a value
 		// different from protocol.DefaultActiveConnectionIDLimit.
@@ -591,7 +619,8 @@ var newClientConnection = func(
 func (c *Conn) preSetup(r *pathReceiver) {
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
 	c.cryptoStreamManager = newCryptoStreamManager(c.perspective)
-	c.sendQueue = newSender(c.conn, c.config.DirectSend) // Cuven: R18 prototype
+	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	c.retransmissionQueue = newRetransmissionQueue()
 	c.frameParser = *wire.NewFrameParser(
 		c.config.EnableDatagrams,
@@ -630,6 +659,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.ccRequests = make(chan ccRequest, 1)         // Cuven: patch 19
 	c.resumeRequests = make(chan resumeRequest, 1) // Cuven: LOSSY-5
 	c.handshakeCompleteChan = make(chan struct{})
+	c.flightRelease = make(chan []int, 1) // Cuven: patch 55
+	c.flightSent = make(chan struct{})
+	c.flightPadPings = make(chan int, 8)
 
 	now := monotime.Now()
 	c.lastPacketReceivedTime = now
@@ -640,6 +672,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	// Cuven: patch 28.
 	if c.config.AckDecimation {
 		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+	}
+	if c.config.AckDecimationLossPause { // Cuven: patch 52
+		c.receivedPacketHandler.PauseDecimationOnLoss()
 	}
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
@@ -709,6 +744,7 @@ runLoop:
 					processedUndecryptablePacket = true
 				}
 			}
+			c.runDataHooks() // Cuven: patch 51
 			if processedUndecryptablePacket {
 				// if we processed any undecryptable packets, jump to the resetting of the timers directly
 				continue
@@ -786,6 +822,12 @@ runLoop:
 			req.result <- c.setCongestionControl(req.c, req.initial, now)
 		default:
 		}
+		if c.ackDecimateReq.Load() { // Cuven: patch 36
+			if !c.receivedPacketHandler.Decimating() {
+				c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+			}
+			c.ackDecimateReq.Store(false) // after the change: whoever sees it cleared may read the handler
+		}
 		select { // Cuven: LOSSY-5
 		case req := <-c.resumeRequests:
 			c.sentPacketHandler.SetCarefulResume(req.cwnd, req.rtt)
@@ -816,10 +858,32 @@ runLoop:
 			break runLoop
 		}
 
+		c.takePadPings() // Cuven: patch 55
+		released := false
+		if !c.flightHoldUntil.IsZero() { // Cuven: patch 55
+			select {
+			case sizes := <-c.flightRelease:
+				c.releaseFlight(sizes)
+				released = true
+			default:
+				if now.Before(c.flightHoldUntil) {
+					c.blocked = blockModeNone
+					c.pacingDeadline = c.flightHoldUntil
+					continue
+				}
+				c.releaseFlight(nil)
+				released = true
+			}
+		}
+
 		c.blocked = blockModeNone // sending might set it back to true if we're congestion limited
 		if err := c.triggerSending(now); err != nil {
 			c.setCloseError(&closeError{err: err})
 			break runLoop
+		}
+		if released || c.flightPings > 0 { // Cuven: patch 55
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+			c.owePing()
 		}
 		if c.sendQueue.WouldBlock() {
 			// The send queue is still busy sending out packets. Wait until there's space to enqueue new packets.
@@ -1064,7 +1128,8 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 		c.mtuDiscoverer.Start(now)
 	}
 	c.sendQueue.Close()
-	c.sendQueue = newSender(c.conn, c.config.DirectSend) // Cuven: R18 prototype
+	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	go func() {
 		if err := c.sendQueue.Run(); err != nil {
 			c.destroyImpl(err)
@@ -1074,6 +1139,11 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 	defer close(c.handshakeCompleteChan)
+	if c.config.FlightHold > 0 { // Cuven: patch 55
+		c.flightHoldUntil = now.Add(c.config.FlightHold)
+	} else {
+		c.flightSentOnce.Do(func() { close(c.flightSent) })
+	}
 	// Once the handshake completes, we have derived 1-RTT keys.
 	// There's no point in queueing undecryptable packets for later decryption anymore.
 	c.undecryptablePackets = nil
@@ -1144,6 +1214,7 @@ func (c *Conn) handleHandshakeConfirmed(now monotime.Time) error {
 const maxPacketsToProcess = 32
 
 func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
+	defer c.runDataHooks() // Cuven: patch 51
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
 	// so we eventually get a chance to send out an ACK when receiving a lot of packets.
@@ -1191,6 +1262,18 @@ func (c *Conn) handleOnePacket(
 	if wire.IsVersionNegotiationPacket(rp.data) {
 		return false, c.handleVersionNegotiationPacket(rp)
 	}
+
+	// Cuven: patch 55. On a server, the hold is armed only by a datagram that completes the handshake AND carries 1-RTT
+	// stream data (a browser's Finished flight carries its request); otherwise it ends when the datagram is done, so a
+	// prober that completes the handshake and sends nothing sees no hold (security review H1).
+	holdFree := c.perspective == protocol.PerspectiveServer && c.flightHoldUntil.IsZero()
+	c.flightStreamSeen = false
+	defer func() {
+		if holdFree && !c.flightHoldUntil.IsZero() && !c.flightStreamSeen {
+			c.flightHoldUntil = 0
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+		}
+	}()
 
 	var counter uint8
 	var lastConnID protocol.ConnectionID
@@ -2056,6 +2139,7 @@ func (c *Conn) handleFrames(
 				continue
 			}
 			wire.LogFrame(c.logger, streamFrame, false)
+			c.flightStreamSeen = true // Cuven: patch 55
 			handleErr = c.streamsMap.HandleStreamFrame(streamFrame, rcvTime)
 		} else if frameType.IsAckFrameType() {
 			ackFrame, l, err := c.frameParser.ParseAckFrame(frameType, data, encLevel, c.version)
@@ -2722,16 +2806,16 @@ func (c *Conn) applyTransportParameters() {
 		c.connIDManager.AddFromPreferredAddress(params.PreferredAddress.ConnectionID, params.PreferredAddress.StatelessResetToken)
 	}
 	if c.mtuDiscoverer != nil {
-		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.mtuDiscoverer.CurrentSize(), c.maxMTU(), c.qlogger)
+		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.mtuDiscoverer.CurrentSize(), c.maxMTU(), c.qlogger, c.config.FastPMTUD) // Cuven: patch 41
 	}
 }
 
 func (c *Conn) maxMTU() protocol.ByteCount {
 	p := c.peerParams.Load()
 	if p == nil || p.MaxUDPPayloadSize <= 0 {
-		return protocol.MaxPacketBufferSize
+		return c.config.maxPacketSize() // Cuven: patch 41
 	}
-	return min(protocol.MaxPacketBufferSize, p.MaxUDPPayloadSize)
+	return min(c.config.maxPacketSize(), p.MaxUDPPayloadSize)
 }
 
 func (c *Conn) triggerSending(now monotime.Time) error {
@@ -2830,9 +2914,28 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		c.framer.QueueControlFrame(&wire.MaxDataFrame{MaximumData: offset})
 	}
 	if !c.handshakeConfirmed {
+		// Cuven: patch 55, a client's second datagram waits Config.InitialGap after its first.
+		if c.sentFirstPacket && !c.initialGapDone && c.perspective == protocol.PerspectiveClient && c.config.InitialGap != nil {
+			c.initialGapDone = true
+			due := c.firstSentAt.Add(c.config.InitialGap()) // in the past by the next flight: no wait
+			// A yielding wait for precision (the gap is about 126 µs, under the timers' granularity), bounded: a clock
+			// that does not advance while the run loop spins (testing/synctest's) would spin forever, so after
+			// initialGapSpins rounds the rest is slept. In real time the spin ends long before the bound.
+			for spins := 0; time.Now().Before(due); spins++ {
+				if spins >= initialGapSpins {
+					time.Sleep(time.Until(due))
+					break
+				}
+				runtime.Gosched()
+			}
+			now = monotime.Now()
+		}
 		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version)
 		if err != nil || packet == nil {
 			return err
+		}
+		if !c.sentFirstPacket {
+			c.firstSentAt = time.Now() // Cuven: patch 55
 		}
 		if !c.sentFirstPacket && c.perspective == protocol.PerspectiveClient && c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateAttempted})
@@ -3161,7 +3264,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(protocol.MinInitialPacketSize)))
 			c.sentPacketHandler.SetMaxDatagramSize(protocol.MinInitialPacketSize)
 		}
-		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, initialPacketSize, c.maxMTU(), c.qlogger)
+		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, initialPacketSize, c.maxMTU(), c.qlogger, c.config.FastPMTUD) // Cuven: patch 41
 	}
 	return nil
 }
@@ -3277,6 +3380,80 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 }
 
 // scheduleSending signals that we have data for sending
+// Cuven: ReleaseFlight ends Config.FlightHold's hold (patch 55): the held flight leaves at once, and its next
+// ack-eliciting 1-RTT packets sent alone in a datagram are padded to sizes, in order (clamped to the path's maximum;
+// one that is already larger keeps its size; 0 leaves the packet to Config.PacketSizePolicy). Sizes no packet of the flight used go out as PING packets of those
+// sizes, so the flight has as many datagrams as sizes. The returned channel is closed once the flight was sent; it
+// is closed already when nothing was held. Only the first call counts. Safe for concurrent use.
+func (c *Conn) ReleaseFlight(sizes []int) <-chan struct{} {
+	select {
+	case c.flightRelease <- slices.Clone(sizes):
+		c.scheduleSending()
+	default:
+	}
+	return c.flightSent
+}
+
+// Cuven: PadPing sends one PING packet padded to size (clamped to the path's maximum) as soon as the connection may
+// send (patch 55): the second datagram of a flight, at a time the caller chose. If other ack-eliciting data leaves
+// first, that packet takes the size instead. Calls beyond 8 waiting are dropped. Safe for concurrent use.
+func (c *Conn) PadPing(size int) {
+	select {
+	case c.flightPadPings <- size:
+		c.scheduleSending()
+	default:
+	}
+}
+
+// Cuven: takePadPings queues PadPing's packets (patch 55); run loop only.
+func (c *Conn) takePadPings() {
+	fp, ok := c.packer.(flightPacker)
+	for {
+		select {
+		case size := <-c.flightPadPings:
+			if ok {
+				fp.addFlightSize(size)
+				c.framer.QueueControlFrame(&wire.PingFrame{})
+			}
+		default:
+			return
+		}
+	}
+}
+
+// Cuven: flightPacker is the packer's side of patch 55 (an assertion, so the packer mock stays upstream's).
+type flightPacker interface {
+	setFlightSizes([]int)
+	addFlightSize(int)
+	flightSizesLeft() int
+}
+
+// Cuven: initialGapSpins bounds Config.InitialGap's yielding wait (patch 55) before it sleeps the rest.
+const initialGapSpins = 10000
+
+// Cuven: releaseFlight ends the hold in the run loop (patch 55).
+func (c *Conn) releaseFlight(sizes []int) {
+	c.flightHoldUntil = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		fp.setFlightSizes(sizes)
+		c.flightPings = len(sizes)
+		c.takePadPings()
+	}
+}
+
+// Cuven: owePing queues a PING for the next flight size no packet used (patch 55), one per round of the run loop.
+func (c *Conn) owePing() {
+	c.flightPings = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		c.flightPings = fp.flightSizesLeft()
+	}
+	if c.flightPings == 0 {
+		return
+	}
+	c.framer.QueueControlFrame(&wire.PingFrame{})
+	c.scheduleSending()
+}
+
 func (c *Conn) scheduleSending() {
 	select {
 	case c.sendingScheduled <- struct{}{}:
@@ -3330,6 +3507,9 @@ func (c *Conn) onHasStreamData(id protocol.StreamID, str *SendStream) {
 	c.framer.AddActiveStream(id, str)
 	c.scheduleSending()
 }
+
+// bytesSentSoFar is the connection's bytes sent, for patch 38's busy rule (Cuven).
+func (c *Conn) bytesSentSoFar() uint64 { return c.connStats.BytesSent.Load() }
 
 func (c *Conn) onHasStreamRetransmission(id protocol.StreamID, str *SendStream) {
 	c.framer.AddStreamWithRetransmission(id, str)
@@ -3630,6 +3810,26 @@ type ccRequest struct {
 // (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
 // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
 // another callback): it waits for the run loop.
+// SetProbeDemand tells the probe ceiling (Cuven: patch 37, Config.ProbeCeiling) whether the application still has
+// demand: without it the interval between PTO probes grows again. It takes effect at the next PTO and may be called
+// from any goroutine. Without a ceiling it does nothing.
+func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
+
+// armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
+func (c *Conn) armProbeCeiling() {
+	if c.config.ProbeCeiling <= 0 {
+		c.sentPacketHandler.SetProbeSplit(c.config.ProbeSplit) // Cuven: patch 46
+		return
+	}
+	window := c.config.ProbeCeilingWindow
+	if window <= 0 {
+		window = 15 * time.Second
+	}
+	c.probeDemand.Store(!c.probeNoDemand.Load())
+	c.sentPacketHandler.SetProbeCeiling(c.config.ProbeCeiling, window, &c.probeDemand)
+	c.sentPacketHandler.SetProbeJitter(c.config.ProbeCeilingJitter) // Cuven: patch 45
+}
+
 func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 	return c.requestCongestionControl(ctrl, false)
 }
@@ -3639,6 +3839,14 @@ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 // at once. It is refused with ErrCongestionControlTooSoon once any controller was installed on the connection.
 func (c *Conn) SetInitialCongestionControl(ctrl congestion.Controller) error {
 	return c.requestCongestionControl(ctrl, true)
+}
+
+// EnableAckDecimation turns Config.AckDecimation on for this connection alone, from its next run loop pass on
+// (Cuven: patch 36): a listener whose Config leaves it off can decimate the ACKs of the connections it chooses once
+// it knows what they are. It cannot be turned off again.
+func (c *Conn) EnableAckDecimation() {
+	c.ackDecimateReq.Store(true)
+	c.scheduleSending()
 }
 
 func (c *Conn) requestCongestionControl(ctrl congestion.Controller, initial bool) error {

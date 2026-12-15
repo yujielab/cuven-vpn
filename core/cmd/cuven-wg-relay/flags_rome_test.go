@@ -58,3 +58,27 @@ func TestRomeResumeTotalDefault(t *testing.T) {
 		}
 	}
 }
+
+// -rome-quic-cc takes romecc's senders, losstol among them, and nothing else.
+func TestRomeQUICCCFlag(t *testing.T) {
+	users := t.TempDir() + "/rome-users"
+	if err := os.WriteFile(users, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{{"bbrq", true}, {"bbr1", true}, {"newreno", true}, {"losstol", true}, {"brutal", false}, {"", false}} {
+		var o romeFlags
+		fs := flag.NewFlagSet("relay", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		o.register(fs)
+		if err := fs.Parse([]string{"-rome-users", users, "-rome-quic-cc", tc.value}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := o.server(true)
+		if tc.ok != (err == nil) || (!tc.ok && !strings.Contains(err.Error(), "-rome-quic-cc must be")) {
+			t.Errorf("-rome-quic-cc %q: %v, want ok=%v", tc.value, err, tc.ok)
+		}
+	}
+}

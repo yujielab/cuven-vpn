@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/pmtufit"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
 
@@ -26,7 +29,11 @@ import (
 // packet, and a socket keeps at most udpMaxFlowsPerSocket flows, closing the least recently used beyond.
 
 func init() {
-	newUDPMux = func(s *Session) udpMux { return newUDPFlows(s.cfg.Now) }
+	newUDPMux = func(s *Session) udpMux {
+		m := newUDPFlows(s.cfg.Now)
+		m.await = s.awaitOffered
+		return m
+	}
 }
 
 const (
@@ -60,6 +67,19 @@ type udpFlows struct {
 	socks   map[*udpSocket]struct{}
 	held    map[string]udpHeld // refused authorities (session-wide)
 	pending []uint64           // flows closed while detached: ROME_UDP_CLOSE after a resume
+
+	// FEC state belongs to one attachment. Only counters survive a resume.
+	fec         *udpFEC
+	fecCounters cuventransport.FECCounters
+	fecSplit    atomic.Uint64
+	fecGateOns  atomic.Uint64
+	// drops counts received payloads dropped because the socket's queue (udpQueue) was full.
+	drops atomic.Uint64
+	// fitDrops counts device QUIC probes exp:fit dropped.
+	fitDrops atomic.Uint64
+	// await, when set, waits while the session's first attachment is offered but not installed (pipeline.go): the
+	// tunnel is open then, and a payload sent now (the device's first DNS query) would be dropped as detached.
+	await func()
 }
 
 // udpHeld is a refused authority: no OPEN before until; hold is the last hold for error 4 (doubled next time).
@@ -80,7 +100,8 @@ type udpFlow struct {
 	id        uint64
 	authority string // the destination as the netstack names it, "ip:port" (IPv6 in brackets)
 	sock      *udpSocket
-	used      uint64 // the socket's send counter at the last payload (least recently used goes first)
+	used      uint64       // the socket's send counter at the last payload (least recently used goes first)
+	fit       *pmtufit.Fit // exp:fit (goodput.go); nil when off
 }
 
 // udpSocket is one tunnel.UDPSession.
@@ -117,6 +138,7 @@ func (m *udpFlows) attach(a Attachment) {
 		return
 	}
 	m.att = a
+	m.startFECLocked(a)
 	var reopen []*udpFlow
 	var closes []uint64
 	if a.Resumed() {
@@ -148,11 +170,26 @@ func (m *udpFlows) attach(a Attachment) {
 func (m *udpFlows) detach() {
 	m.mu.Lock()
 	m.att = nil
+	m.stopFECLocked()
 	m.mu.Unlock()
 }
 
-func (m *udpFlows) datagram(flowID uint64, payload []byte) {
+func (m *udpFlows) datagram(a Attachment, flowID uint64, payload []byte) {
+	if flowID == rome.FECFlowID {
+		m.fecDatagram(a, payload)
+		return
+	}
+	m.deliver(a, flowID, payload)
+}
+
+// deliver queues one received payload of a flow for its socket.
+func (m *udpFlows) deliver(a Attachment, flowID uint64, payload []byte) {
 	m.mu.Lock()
+	// The old reader can outlive a resume, including a pending FEC callback.
+	if a != m.att {
+		m.mu.Unlock()
+		return
+	}
 	f := m.byID[flowID]
 	m.mu.Unlock()
 	if f == nil {
@@ -162,18 +199,22 @@ func (m *udpFlows) datagram(flowID uint64, payload []byte) {
 	case f.sock.in <- udpPayload{b: append([]byte(nil), payload...), from: f.authority}:
 	case <-f.sock.done:
 	default: // the socket is not reading: drop, as a full UDP receive buffer would
+		m.drops.Add(1)
 	}
 }
 
-func (m *udpFlows) capsule(typ uint64, value []byte) {
+func (m *udpFlows) capsule(a Attachment, typ uint64, value []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a != m.att {
+		return
+	}
 	switch typ {
 	case rome.CapsuleUDPStatus:
 		st, err := rome.ParseUDPStatus(value)
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
 		f := m.byID[st.FlowID]
 		if f == nil {
 			return
@@ -191,11 +232,9 @@ func (m *udpFlows) capsule(typ uint64, value []byte) {
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
 		if f := m.byID[id]; f != nil {
 			m.forget(f)
 		}
-		m.mu.Unlock()
 	}
 }
 
@@ -258,6 +297,7 @@ func (m *udpFlows) close() {
 	m.mu.Lock()
 	m.closed = true
 	m.att = nil
+	m.stopFECLocked()
 	socks := make([]*udpSocket, 0, len(m.socks))
 	for u := range m.socks {
 		socks = append(socks, u)
@@ -292,6 +332,9 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 	}
 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
 	u.m.sent.Store(u.m.now().UnixNano())
+	if u.m.await != nil {
+		u.m.await()
+	}
 	u.sendMu.Lock()
 	defer u.sendMu.Unlock()
 	m := u.m
@@ -332,10 +375,17 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			m.closeFlows(evicted)
 		}
 		f = &udpFlow{id: id, authority: authority, sock: u}
+		if exp.On(expFit) {
+			f.fit = new(pmtufit.Fit)
+		}
 		u.flows[authority] = f
 		m.byID[f.id] = f
 	}
 	f.used = u.sends
+	var fs *udpFEC
+	if m.fec != nil && m.fec.send && m.fec.gate.On() {
+		fs = m.fec
+	}
 	m.mu.Unlock()
 	sendUDPCloses(a, evicted)
 	if fresh {
@@ -343,13 +393,20 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			return nil
 		}
 	}
+	if fs.sendPayload(a, f.id, payload) {
+		return nil
+	}
+	if f.fit != nil && a.Kind() == CarrierQ && f.fit.Drop(payload, a.MaxDatagramPayload()-quicvarint.Len(f.id)) {
+		m.fitDrops.Add(1)
+		return nil // an inner QUIC probe the datagram room would not carry whole (exp:fit)
+	}
 	sendUDPPayload(a, f.id, payload)
 	return nil
 }
 
 // sendUDPPayload sends one payload as an HTTP Datagram when it fits the path, otherwise as a DATAGRAM capsule.
 func sendUDPPayload(a Attachment, id uint64, payload []byte) {
-	b := rome.AppendDatagramPayload(nil, id, payload)
+	b := rome.AppendDatagramPayload(make([]byte, 0, quicvarint.Len(id)+len(payload)), id, payload)
 	if a.Kind() == CarrierQ && len(b) <= a.MaxDatagramPayload() {
 		if err := a.SendDatagram(b); err == nil {
 			return
@@ -395,6 +452,13 @@ func (u *udpSocket) Close() error {
 		sendUDPCloses(a, fs)
 	}
 	return nil
+}
+
+func (m *udpFlows) counters() UDPStats {
+	c := &m.fecCounters
+	return UDPStats{QueueDrops: m.drops.Load(), FECRepairs: c.RepairsSent.Load(), FECRetransmits: c.Retransmits.Load(),
+		FECRecovered: c.Recovered.Load(), FECSplit: m.fecSplit.Load(), FECGateOns: m.fecGateOns.Load(),
+		FitDrops: m.fitDrops.Load()}
 }
 
 // lastSend is the time of the last UDP payload sent (Session.active).

@@ -46,8 +46,6 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
-	// hedge is the standby-path hedge (carriers_standby.go, R18 prototype).
-	hedge hedgeState
 	// hibTimer is the next idle-hibernation check (carriers_hibernate.go, R18 prototype).
 	hibTimer *time.Timer
 }
@@ -95,7 +93,6 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
-		stopTimer(&s.hedge.returnTimer)
 		stopTimer(&s.hibTimer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
@@ -119,6 +116,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 				m.relapse(s)
 			}
+			m.notePrimaryFailure() // the carrier died (alternates.go altGate)
 			m.recover(ctx, s)
 		case <-m.stallCh:
 			m.handleStall(ctx, s)
@@ -126,14 +124,10 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.suspectCh:
 			m.handleSuspect(ctx, s)
-		case <-m.standby.ch:
-			m.handleStandbyReady(ctx, s)
 		case <-m.hibernateTimer(s, ac):
 			m.hibernate(s)
 		case <-m.hib.wakeCh:
 			m.hibernateResume(ctx, s)
-		case <-timerC(s.hedge.returnTimer):
-			m.hedgeReturn(ctx, s)
 		case <-timerC(s.preTimer):
 			s.preTimer = nil
 			s.dropPredial()
@@ -194,10 +188,6 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
-	if m.stallOnStandby(ctx, s, ac, pre) {
-		// R18 standby hedge: the silent interface is left for the standby path instead of being migrated on.
-		return
-	}
 	if ac.conn.kind() == CarrierHTTPS3 {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
 		if !(pre.ready() && predialSkipMigrate.Load()) {
@@ -220,6 +210,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		m.relapse(s)
 	}
 	s.pre = pre
+	m.notePrimaryFailure() // the carrier stalled (alternates.go altGate)
 	m.recover(ctx, s)
 }
 
@@ -299,6 +290,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 			return
 		}
 		s.pre, s.preMigrationFailed = pre, pre != nil
+		m.notePrimaryFailure() // the carrier could not move to the new path (alternates.go altGate)
 	}
 	m.recover(ctx, s)
 }

@@ -217,6 +217,29 @@ final class CuvenPayloadTests: XCTestCase {
         XCTAssertEqual(decoded.tunnelAddresses, ["fd66:66::2/128"])
     }
 
+    /// "ha" (备用服务器地址): one or two numeric alternates, as the Go decoder; absent gives none.
+    func testHostAlternates() throws {
+        XCTAssertEqual(try CuvenPayload.decode(Self.golden).altHosts, [])
+        let one = try CuvenPayload.decode(Self.payload(Self.json(["ha": #"["198.51.100.7"]"#])))
+        XCTAssertEqual(one.altHosts, ["198.51.100.7"])
+        let two = try CuvenPayload.decode(Self.payload(Self.json(["ha": #"["198.51.100.7","2001:db8::7"]"#])))
+        XCTAssertEqual(two.altHosts, ["198.51.100.7", "2001:db8::7"])
+        assertRejected(["ha": "[]"], .field(.altHosts))
+        assertRejected(["ha": #"["198.51.100.7","198.51.100.8","198.51.100.9"]"#], .field(.altHosts))
+        assertRejected(["ha": #"["relay.example.com"]"#], .field(.altHosts))
+        assertRejected(["ha": #"["203.0.113.10"]"#], .field(.altHosts))
+        assertRejected(["ha": #"["198.51.100.7","198.51.100.7"]"#], .field(.altHosts))
+        assertRejected(["ha": #""198.51.100.7""#], .field(.altHosts))
+
+        // A Cuven Solomon profile needs its WireGuard part (ProfileError.wireGuard otherwise).
+        let wireGuard = WireGuardProfile(tunnelAddresses: two.tunnelAddresses, peerPublicKey: two.peerPublicKey)
+        let profile = try VPNProfile(host: "203.0.113.10", altHosts: two.altHosts, wireGuard: wireGuard, port: 443)
+        XCTAssertEqual(profile.alternateEndpointsString, "198.51.100.7:443\n[2001:db8::7]:443")
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.10", wireGuard: wireGuard, port: 443).alternateEndpointsString, "")
+        let saved = try JSONDecoder().decode(VPNProfile.self, from: JSONEncoder().encode(profile))
+        XCTAssertEqual(saved.altHosts, two.altHosts)
+    }
+
     func testMalformedTextIsRejected() {
         let body = String(Self.golden.dropFirst(CuvenPayload.prefix.count))
         let head = CuvenPayload.prefix + String(body.prefix(40))

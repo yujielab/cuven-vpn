@@ -173,7 +173,7 @@ func TestIdleWakesLab(t *testing.T) {
 		defer EnableHibernation(wasHib)
 		settle := settle
 		if hibernate {
-			settle = hibernateAfter + 15*time.Second // the window starts once the tunnel has hibernated
+			settle = hibernateAfter() + 15*time.Second // the window starts once the tunnel has hibernated
 		}
 		taps := map[string]*idleTap{}
 		for _, arm := range names {
@@ -324,67 +324,17 @@ func TestHibernateResumeLab(t *testing.T) {
 		hibernateSettle = time.Duration(v) * time.Millisecond
 		t.Cleanup(func() { hibernateSettle = 0 })
 	}
-	was, wasAfter := hibernation.Load(), hibernateAfter
+	was, wasAfter := hibernation.Load(), hibernateAfter()
 	EnableHibernation(true)
-	hibernateAfter = 2 * time.Second
-	t.Cleanup(func() { EnableHibernation(was); hibernateAfter = wasAfter })
+	setHibernateAfter(2 * time.Second)
+	t.Cleanup(func() { EnableHibernation(was); setHibernateAfter(wasAfter) })
 	var table strings.Builder
 	table.WriteString("| case | n | p50 ms | p95 ms | max ms |\n|---|---|---|---|---|\n")
 	for _, c := range []string{"resume", "resume-rekey"} {
 		var samples []time.Duration
 		for run := range n {
 			t.Run(fmt.Sprintf("%s/run%d", c, run+1), func(t *testing.T) {
-				env := newTestEnv(t, true, 0)
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
-				client, err := Open(ctx, env.cfg, 1280)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer client.Close()
-				assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
-				for !client.mgr.hib.on.Load() {
-					select {
-					case <-ctx.Done():
-						t.Fatal("the tunnel did not hibernate")
-					case <-time.After(50 * time.Millisecond):
-					}
-				}
-				if got := client.Carrier(); got != "" {
-					t.Fatalf("hibernated with carrier %q", got)
-				}
-				if c == "resume-rekey" {
-					public, _ := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)
-					var key device.NoisePublicKey
-					copy(key[:], public)
-					time.Sleep(3 * device.HandshakeInitationRate)
-					client.device.LookupPeer(key).ExpireCurrentKeypairs()
-				}
-				drainEgress(env)
-				reconnectSequence++
-				packet := itestNumberedPacket(itestClient, itestServer, reconnectSequence)
-				start := time.Now()
-				perfPush(client.tun, packet, ctx.Done()) // through the TUN, as an app's packet arrives: ONE packet
-				for {
-					select {
-					case got := <-env.server.tun.egress:
-						if len(got) >= itestNumbered && binary.BigEndian.Uint64(got[itestNumbered-8:]) == reconnectSequence {
-							samples = append(samples, time.Since(start))
-							assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
-							return
-						}
-					case <-ctx.Done():
-						var dump strings.Builder
-						_ = pprof.Lookup("goroutine").WriteTo(&dump, 1)
-						for _, g := range strings.Split(dump.String(), "\n\n") {
-							if strings.Contains(g, "supervise") || strings.Contains(g, "hibernate") {
-								t.Log(g)
-							}
-						}
-						t.Logf("hib on=%v stats=%+v carrier=%q", client.mgr.hib.on.Load(), ReadHibernationStats(), client.Carrier())
-						t.Fatal("the first packet after hibernation never arrived")
-					}
-				}
+				samples = append(samples, hibernateOnce(t, c == "resume-rekey"))
 			})
 		}
 		if len(samples) > 0 {
@@ -394,4 +344,64 @@ func TestHibernateResumeLab(t *testing.T) {
 		}
 	}
 	t.Logf("\n%s\nhibernation: %+v", table.String(), ReadHibernationStats())
+}
+
+// hibernateOnce opens a tunnel (hibernation must be on, with a short hibernateAfter), waits for it to hibernate,
+// checks that no carrier is left, writes ONE inner packet through the TUN and returns the time until the server's
+// TUN has it; a round trip in both directions must work after. With rekey WireGuard's keypairs are expired first, so
+// the held message is a handshake initiation.
+func hibernateOnce(t *testing.T, rekey bool) time.Duration {
+	t.Helper()
+	env := newTestEnv(t, true, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client, err := Open(ctx, env.cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
+	// Hibernation sets its flag first, then turns the keepalive off, pauses the watchdog and drops the carrier
+	// (carriers_hibernate.go): wait for the whole transition, the carrier gone included, not the flag alone (under
+	// -race the steps between can outlast one poll). A carrier that never goes still fails.
+	for !client.mgr.hib.on.Load() || client.Carrier() != "" {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the tunnel did not hibernate: on=%v carrier %q", client.mgr.hib.on.Load(), client.Carrier())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if rekey {
+		public, _ := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)
+		var key device.NoisePublicKey
+		copy(key[:], public)
+		time.Sleep(3 * device.HandshakeInitationRate)
+		client.device.LookupPeer(key).ExpireCurrentKeypairs()
+	}
+	drainEgress(env)
+	reconnectSequence++
+	sequence := reconnectSequence
+	packet := itestNumberedPacket(itestClient, itestServer, sequence)
+	start := time.Now()
+	perfPush(client.tun, packet, ctx.Done()) // through the TUN, as an app's packet arrives: ONE packet
+	for {
+		select {
+		case got := <-env.server.tun.egress:
+			if len(got) >= itestNumbered && binary.BigEndian.Uint64(got[itestNumbered-8:]) == sequence {
+				took := time.Since(start)
+				assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
+				return took
+			}
+		case <-ctx.Done():
+			var dump strings.Builder
+			_ = pprof.Lookup("goroutine").WriteTo(&dump, 1)
+			for _, g := range strings.Split(dump.String(), "\n\n") {
+				if strings.Contains(g, "cuven-vpn/core/wg.") {
+					t.Log(g)
+				}
+			}
+			t.Logf("hib on=%v stats=%+v carrier=%q", client.mgr.hib.on.Load(), ReadHibernationStats(), client.Carrier())
+			t.Fatal("the first packet after hibernation never arrived")
+		}
+	}
 }

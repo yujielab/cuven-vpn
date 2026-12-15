@@ -13,6 +13,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/internal/pmtufit"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -258,7 +260,7 @@ func (s *romeSession) resume(rc *romeConn) bool {
 				}()
 				select {
 				case <-sent:
-				case <-time.After(romeGoAwayWait):
+				case <-time.After(romeReplacedWait()): // romeGoAwayWait, unless recover-swift-relay (rome_recover.go)
 				}
 			}
 			old.close() // also ends a write still blocked on it
@@ -368,12 +370,12 @@ func (s *romeSession) idlePadding() {
 }
 
 // sendUDP sends a UDP payload to the client; it fails while there is no control stream.
-func (s *romeSession) sendUDP(id uint64, payload []byte) error {
+func (s *romeSession) sendUDP(id uint64, payload []byte, fit *pmtufit.Fit) error {
 	c := s.controlStream()
 	if c == nil {
 		return errRomeDetached
 	}
-	return c.sendUDP(id, payload)
+	return c.sendUDP(id, payload, fit)
 }
 
 func (s *romeSession) controlStream() *romeControl {
@@ -436,6 +438,16 @@ type romeControl struct {
 	closed   bool
 	write    func([]byte) error
 	datagram func([]byte) error // nil on carrier T
+	// exp:udpfec (rome_udpfec.go): the stream's FECSession (nil when not offered) and whether the client took it up.
+	fec     *FECSession
+	fecSend atomic.Bool
+	fecRoom func() int
+	fecTx   RomeFECSender
+	fecRx   RomeFECJoiner
+	fecGate *RomeFECGate // nil: always on
+
+	// room is the largest HTTP Datagram payload the path takes now (carrier Q with datagrams; nil otherwise).
+	room func() int
 }
 
 func (c *romeControl) send(b []byte) error {
@@ -459,8 +471,29 @@ func (c *romeControl) shut(fn func()) {
 
 // sendUDP sends a UDP payload of a flow: an HTTP Datagram, or a DATAGRAM capsule when that does not fit or on
 // carrier T (§7.2).
-func (c *romeControl) sendUDP(id uint64, payload []byte) error {
+// RomeUDPOverRoom counts the relay's UDP payloads sent in DATAGRAM capsules on carrier Q because they did not fit an
+// HTTP Datagram, and RomeFitDrops the inner path MTU probes exp:fit dropped (process-wide).
+var RomeUDPOverRoom, RomeFitDrops atomic.Uint64
+
+// RomeCapBand counts payloads exp:capband sent in capsules instead of padded datagrams (process-wide).
+var RomeCapBand atomic.Uint64
+
+func (c *romeControl) sendUDP(id uint64, payload []byte, fit *pmtufit.Fit) error {
+	if c.sendFEC(id, payload) {
+		return nil
+	}
+	// exp:fit (rome_goodput.go): a probe of the flow's inner QUIC connection that would not fit one datagram is
+	// dropped, as a path of that MTU drops it. Not while udpfec sends (sendFEC above): FEC recovers split payloads
+	// sooner (rome-goodput §9.3).
+	if fit != nil && c.room != nil && fit.Drop(payload, c.room()-quicvarint.Len(id)) {
+		RomeFitDrops.Add(1)
+		return nil
+	}
 	b := rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload)
+	if c.datagram != nil && c.room != nil && romeCapBand() && romeInPadBand(len(b), c.room()) {
+		RomeCapBand.Add(1)
+		return c.send(rome.AppendCapsule(make([]byte, 0, 16+len(b)), rome.CapsuleDatagram, b))
+	}
 	if c.datagram != nil {
 		c.mu.Lock()
 		if c.closed {
@@ -472,6 +505,9 @@ func (c *romeControl) sendUDP(id uint64, payload []byte) error {
 		if _, tooLarge := errors.AsType[*quic.DatagramTooLargeError](err); err == nil || !tooLarge {
 			return err
 		}
+	}
+	if c.datagram != nil {
+		RomeUDPOverRoom.Add(1)
 	}
 	return c.send(rome.AppendCapsule(make([]byte, 0, 16+len(b)), rome.CapsuleDatagram, b))
 }
@@ -493,6 +529,11 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		// stream, as on carrier T (ROME-v1 allows either).
 		if rc.quic == nil || rc.quic.MaxDatagramPayload() > 0 && rc.quic.DatagramsEnabledLocally() {
 			ctrl.datagram = str.SendDatagram
+			if rc.quic != nil {
+				conn, quarter := rc.quic, quicvarint.Len(uint64(str.StreamID())/4)
+				ctrl.room = func() int { return conn.MaxDatagramPayload() - quarter }
+				ctrl.startFEC(conn, func() int { return conn.MaxDatagramPayload() - quarter })
+			}
 		}
 	default:
 		controller := http.NewResponseController(w)
@@ -539,6 +580,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 				_ = str.Close()
 			}
 		})
+		ctrl.stopFEC()
 		sess.controlEnded(rc, ctrl, err)
 	}()
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(64))
@@ -571,7 +613,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 	ctx, cancel := romeContext(r.Context(), sess)
 	defer cancel()
 	if str != nil {
-		go sess.receiveDatagrams(ctx, str)
+		go sess.receiveDatagrams(ctx, str, ctrl)
 	}
 	go sess.sweepUDP(ctx)
 	if s.opts.ResumeGrace > 0 {
@@ -581,13 +623,17 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 }
 
 // receiveDatagrams hands the client's HTTP Datagrams to their UDP flows.
-func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream) {
+func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream, ctrl *romeControl) {
 	for {
 		b, err := str.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
 		if id, payload, err := rome.ParseDatagramPayload(b); err == nil {
+			if id == rome.FECFlowID {
+				s.fecDatagram(ctrl, payload)
+				continue
+			}
 			s.udpFromClient(id, payload)
 		}
 	}
@@ -615,6 +661,7 @@ func (s *romeSession) readControl(r io.Reader) error {
 				return err
 			}
 			s.padding.Store(min(set.Get(rome.SettingPadding, 0), 2))
+			s.controlStream().takeFEC(set)
 			if s.padding.Load() == 2 {
 				s.idlePadOnce.Do(func() { go s.idlePadding() })
 			}
@@ -772,6 +819,10 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 // connection it drains them (UDP is lossy; the socket and its source port stay for the resume).
 func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 	buf := make([]byte, 65535)
+	var fit *pmtufit.Fit
+	if romeFit() {
+		fit = new(pmtufit.Fit)
+	}
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
@@ -785,7 +836,7 @@ func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 		if !s.downlink(n) {
 			return
 		}
-		if s.sendUDP(f.id, buf[:n]) != nil && s.closed() {
+		if s.sendUDP(f.id, buf[:n], fit) != nil && s.closed() {
 			return
 		}
 	}

@@ -2,8 +2,8 @@ package wg
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,11 +30,35 @@ import (
 
 var (
 	hibernation atomic.Bool
-	// hibernateAfter is the idle time before the carrier is closed. A variable for the lab.
-	hibernateAfter = 45 * time.Second
+	// hibernateAfterNs is the idle time before the carrier is closed (hibernateAfter). Atomic: the lab and tests
+	// change it while a closed tunnel's supervisor may still read it.
+	hibernateAfterNs = func() *atomic.Int64 { var d atomic.Int64; d.Store(int64(45 * time.Second)); return &d }()
 	// hibernateSettle delays the held messages after the redial (lab only, 0 by default).
 	hibernateSettle time.Duration
 )
+
+// The lab's env switches (a matrix row's env:KEY=VALUE; off when unset): CUVEN_R18_HIBERNATE=1 turns hibernation
+// on, =N also sets hibernateAfter to N seconds; CUVEN_R18_IDLE_KEEPERS=1 turns the idle keepers on (闲置时减少心跳).
+// The app's 实验性功能 switches (idle-hibernate, idle-keepers) do the same.
+func init() { applyIdleEnv(os.Getenv) }
+
+// hibernateAfter is the idle time before the carrier is closed.
+func hibernateAfter() time.Duration { return time.Duration(hibernateAfterNs.Load()) }
+
+// setHibernateAfter changes it (the lab's CUVEN_R18_HIBERNATE=N and tests).
+func setHibernateAfter(d time.Duration) { hibernateAfterNs.Store(int64(d)) }
+
+func applyIdleEnv(getenv func(string) string) {
+	if v := getenv("CUVEN_R18_HIBERNATE"); v != "" && v != "0" {
+		EnableHibernation(true)
+		if n, err := strconv.Atoi(v); err == nil && n > 1 {
+			setHibernateAfter(time.Duration(n) * time.Second)
+		}
+	}
+	if v := getenv("CUVEN_R18_IDLE_KEEPERS"); v != "" && v != "0" {
+		EnableIdleKeepers(true)
+	}
+}
 
 // EnableHibernation turns idle hibernation on or off (default off). Read by the supervisor as it goes idle.
 func EnableHibernation(on bool) { hibernation.Store(on) }
@@ -83,7 +107,23 @@ func (m *carrierManager) hibernateHoldMessage(data []byte) bool {
 		hibernateCounters.dropped.Add(1)
 		return true
 	}
+	if isWireGuardInitiation(data) && m.opening.coalescing() {
+		// The bind already gave it to the opening scheduler (bind.go: no carrier is up), and the redial sends that
+		// copy, in its request flight or right after its probe (carriers_race.go). A second copy from here reached
+		// the relay in the same millisecond, wireguard-go accepted both (its timestamp check is not atomic with the
+		// update) and answered twice, and the client's data under the first answer's keys was dropped: the
+		// first-datagram loss after a resume, 1 in 120 resumes idle and 4 in 60 under load.
+		hibernateCounters.dropped.Add(1)
+		post(m.hib.wakeCh)
+		return true
+	}
 	m.hib.mu.Lock()
+	if !m.hib.on.Load() {
+		// The resume took the held messages and cleared on between the check above and here: a message appended
+		// now would never be sent (the lost wake, 2 of 40 resume-rekey runs under load). The carrier is back.
+		m.hib.mu.Unlock()
+		return false
+	}
 	if len(m.hib.held) < hibernateHold {
 		m.hib.held = append(m.hib.held, append([]byte(nil), data...))
 		hibernateCounters.held.Add(1)
@@ -102,7 +142,7 @@ func (m *carrierManager) hibernateTimer(s *supervisor, ac *activeCarrier) <-chan
 		return nil
 	}
 	if s.hibTimer == nil {
-		wait := hibernateAfter - time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load())
+		wait := hibernateAfter() - time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load())
 		s.hibTimer = time.NewTimer(max(wait, time.Second))
 	}
 	return s.hibTimer.C
@@ -115,7 +155,7 @@ func (m *carrierManager) hibernate(s *supervisor) {
 	if ac == nil || !hibernation.Load() || s.throttle.trial != nil {
 		return
 	}
-	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter {
+	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter() {
 		return // the next loop turn arms the timer for the rest
 	}
 	m.hib.on.Store(true)
@@ -146,14 +186,19 @@ func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
 	if hibernateSettle > 0 {
 		time.Sleep(hibernateSettle) // lab knob: is a carrier a few milliseconds old losing its first datagrams?
 	}
-	m.hib.on.Store(false)
-	if f := m.hib.setKeepalive.Load(); f != nil {
-		(*f)(-1)
-	}
+	// The wake is inner activity: the next hibernation is a full hibernateAfter away, so it never closes the carrier
+	// while WireGuard's handshake for this burst is still retrying (lastInner moves only with transport data).
+	m.idle.noteInner(time.Now())
+	stopTimer(&s.hibTimer)
+	// on clears under mu, with the held messages taken in the same step (hibernateHoldMessage checks on under mu).
 	m.hib.mu.Lock()
+	m.hib.on.Store(false)
 	held := m.hib.held
 	m.hib.held = nil
 	m.hib.mu.Unlock()
+	if f := m.hib.setKeepalive.Load(); f != nil {
+		(*f)(-1)
+	}
 	for _, data := range held {
 		if isWireGuardInitiation(data) {
 			m.sendInitiation(data, sendq.Tag{})
@@ -162,13 +207,4 @@ func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
 		m.sendData(data)
 	}
 	drain(m.hib.wakeCh)
-}
-
-// hibDebug traces hibernation events to stderr (CUVEN_HIB_DEBUG, lab only).
-var hibDebug = os.Getenv("CUVEN_HIB_DEBUG") != ""
-
-func dbg(format string, args ...any) {
-	if hibDebug {
-		fmt.Fprintf(os.Stderr, time.Now().Format("05.000 ")+format+"\n", args...)
-	}
 }

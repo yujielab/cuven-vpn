@@ -50,6 +50,11 @@ type ReceiveStream struct {
 	deadline monotime.Time
 
 	flowController *streamFlowController
+
+	dataHook     func() bool      // Cuven: patch 51 (cuven_datahook.go)
+	hookDue      bool             // Cuven: patch 51: a frame arrived for dataHook
+	hookDeferrer dataHookDeferrer // Cuven: patch 51: runs the hook after the batch of packets
+	hookQueued   bool             // Cuven: patch 51: with hookDeferrer; only on the connection's goroutine
 }
 
 var (
@@ -118,7 +123,7 @@ func (s *ReceiveStream) Read(p []byte) (int, error) {
 	defer func() { <-s.readOnce }()
 
 	s.mutex.Lock()
-	queuedStreamWindowUpdate, queuedConnWindowUpdate, n, err := s.readImpl(p)
+	queuedStreamWindowUpdate, queuedConnWindowUpdate, n, err := s.readImpl(p, false)
 	completed := s.isNewlyCompleted()
 	s.mutex.Unlock()
 
@@ -193,7 +198,7 @@ func (s *ReceiveStream) isNewlyCompleted() bool {
 	return false
 }
 
-func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnWindowUpdate bool, _ int, _ error) {
+func (s *ReceiveStream) readImpl(p []byte, nonBlocking bool) (hasStreamWindowUpdate bool, hasConnWindowUpdate bool, _ int, _ error) {
 	if s.currentFrameIsLast && s.currentFrame == nil {
 		s.errorRead = true
 		return false, false, 0, io.EOF
@@ -233,6 +238,9 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 
 			if s.currentFrame != nil || s.currentFrameIsLast {
 				break
+			}
+			if nonBlocking { // Cuven: patch 51 (TryRead)
+				return hasStreamWindowUpdate, hasConnWindowUpdate, bytesRead, nil
 			}
 
 			s.mutex.Unlock()
@@ -474,7 +482,12 @@ func (s *ReceiveStream) handleStreamFrame(frame *wire.StreamFrame, now monotime.
 	err := s.handleStreamFrameImpl(frame, now)
 	completed := s.isNewlyCompleted()
 	size, callback := s.takeReceiveFinalSizeCallback()
+	hook := s.takeDataHook() // Cuven: patch 51
 	s.mutex.Unlock()
+
+	if hook != nil {
+		s.runOrDeferHook(hook)
+	}
 
 	if completed {
 		s.flowController.Abandon()
@@ -502,6 +515,10 @@ func (s *ReceiveStream) handleStreamFrameImpl(frame *wire.StreamFrame, now monot
 	}
 	if err := s.frameQueue.Push(frame.Data, frame.Offset, frame.PutBack); err != nil {
 		return err
+	}
+	if s.dataHook != nil { // Cuven: patch 51: the hook runs once the mutex is released
+		s.hookDue = true
+		return nil
 	}
 	s.signalRead()
 	return nil

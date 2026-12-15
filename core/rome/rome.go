@@ -39,6 +39,22 @@ const (
 // MaxFlowID is the largest flow ID a client may use; larger values are reserved (spec §6.1, §7.2).
 const MaxFlowID = 1<<32 - 1
 
+// The experiment udpfec's envelopes (SettingUDPFEC) travel as HTTP Datagrams on flow ID 0, which is never a flow
+// (§6.1: flow IDs start at 1), so they cost 2 bytes rather than §9.3's 8-byte IDs above MaxFlowID:
+//
+//	0 (varint) ‖ kind (1 byte: FECKindData or FECKindRepair) ‖ envelope
+//
+// A data envelope is a numbered UDP payload (sequence number, optional loss report and NACK, then an HTTP Datagram
+// payload as §7.2 has it); a repair is internal/fec's, over earlier ones. They are sent only to a peer that took FEC
+// up; a receiver that did not drops them as an unknown flow (§7.2).
+const (
+	FECFlowID     = 0
+	FECKindData   = 0
+	FECKindRepair = 1
+	// FECEnvelopeHeader is the flow ID and kind ahead of an envelope.
+	FECEnvelopeHeader = 2
+)
+
 // Header field names (spec §12). HTTP/2 and HTTP/3 field names are lowercase on the wire; net/http canonicalizes
 // them, so servers and clients compare them case-insensitively.
 const (
