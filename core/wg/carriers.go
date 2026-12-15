@@ -727,6 +727,7 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int, copied bool) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
+	censusSend(censusEnvelope(kind, payload))
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()
@@ -741,6 +742,25 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		post(m.throttle)
 	}
 	return wire, framing, nil
+}
+
+// censusEnvelope names an envelope for the idle-send census (census_sim.go).
+func censusEnvelope(kind cuventransport.Kind, payload []byte) string {
+	switch {
+	case kind == cuventransport.Probe:
+		return "probe"
+	case kind == cuventransport.ProbeAck:
+		return "probe-ack"
+	case kind != cuventransport.Data:
+		return "envelope-other"
+	case isWireGuardKeepalive(payload):
+		return "wg-keepalive"
+	case isWireGuardTransportData(payload):
+		return "wg-data"
+	case isWireGuardInitiation(payload):
+		return "wg-handshake"
+	}
+	return "wg-other"
 }
 
 // isWireGuardTransportData reports a WireGuard transport message with content

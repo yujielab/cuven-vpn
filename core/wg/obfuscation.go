@@ -573,6 +573,11 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	o.mu.Unlock()
 
 	if fireWG || firePassive {
+		if fireWG {
+			censusSend("keeper-wg")
+		} else {
+			censusSend("keeper-passive")
+		}
 		o.link.keepalive()
 		if o.aligned.Load() {
 			select {
@@ -584,6 +589,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	if quicDataLen > 0 {
 		// Keepers are exempt from the budget, the caps and congestion
 		// gating: they replace quic-go's PING.
+		censusSend("keeper-quic")
 		if wire, ok := o.link.sendCover(cover.PlainBody(), quicDataLen); ok {
 			o.coverSent.Add(uint64(wire))
 			o.ledger.Add(cover.Upstream, cover.SourceKeeper, wire)
@@ -647,6 +653,7 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile
 				body = req.Body()
 			}
 		}
+		censusSend("cover")
 		wire, ok := o.link.sendCover(body, dataLen)
 		if !ok {
 			o.state.Refund(p, bound+requested*cover.RequestCost)
