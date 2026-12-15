@@ -430,6 +430,7 @@ XCTMain([
         ("testAGrantRoundTrips", ServerHintsTests.testAGrantRoundTrips),
         ("testAGrantBelongsToItsServer", ServerHintsTests.testAGrantBelongsToItsServer),
         ("testOnlyANewGrantIsRecorded", ServerHintsTests.testOnlyANewGrantIsRecorded),
+        ("testAGrantIsClearedWhenTheServerNoLongerGivesIt", ServerHintsTests.testAGrantIsClearedWhenTheServerNoLongerGivesIt),
         ("testTheExtensionArmsAndRecordsPerServer", ServerHintsTests.testTheExtensionArmsAndRecordsPerServer),
     ]),
     testCase([

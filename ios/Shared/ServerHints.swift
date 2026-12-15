@@ -23,15 +23,24 @@ struct ServerHints: Codable, Equatable, Sendable {
         return speculativeGranted && self.server == server
     }
 
-    /// The hints after a connect to `server` whose engine reported `grantedNow`, or nil when nothing changes. Only a
-    /// grant is written: the engine also answers false while no carrier is up (as at a stop), which says nothing
-    /// about the server; a server that stops granting refuses the first flight and the core falls back.
-    func recording(grantedNow: Bool, by server: String?) -> ServerHints? {
-        guard grantedNow, let server, !server.isEmpty, !granted(by: server) else { return nil }
-        var next = self
-        next.speculativeGranted = true
-        next.server = server
-        return next
+    /// The hints after a read of the engine's answer for `server`, or nil when nothing changes.
+    /// - Parameters:
+    ///   - grantedNow: `Engine.relayGrantedSpeculative`.
+    ///   - carrierUp: the session was connected when it was read, so a false answer is the server's own: the
+    ///     stored grant of this server is cleared, and the core stops speculating against a server (or a different
+    ///     relay in front of the same WireGuard server) that no longer grants it. The engine also answers false
+    ///     while no carrier is up (a reconnect, a stop), which says nothing about the server and clears nothing.
+    func recording(grantedNow: Bool, carrierUp: Bool, by server: String?) -> ServerHints? {
+        guard let server, !server.isEmpty else { return nil }
+        if grantedNow {
+            guard !granted(by: server) else { return nil }
+            var next = self
+            next.speculativeGranted = true
+            next.server = server
+            return next
+        }
+        guard carrierUp, granted(by: server) else { return nil }
+        return ServerHints()
     }
 
     /// The saved hints; unreadable or absent data gives the defaults, which change nothing.

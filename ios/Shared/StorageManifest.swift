@@ -133,7 +133,7 @@ enum StorageManifest {
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.hints: written by the tunnel extension in the credential's group (ServerHints).
         KeychainService(service: "dev.cuven.vpn.server-hints", site: .app, title: "服务器提示",
-                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接，以及给出它的服务器的公钥。只对应当前服务器，删除服务器时删除",
+                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接（是或否），以及给出这项许可的服务器的 WireGuard 公钥（不是密钥）。服务器不再允许时清除，删除服务器时删除",
                         holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.alternates: written by the tunnel extension in the credential's group.
         KeychainService(service: "dev.cuven.vpn.alternate-endpoints", site: .app, title: "备用中继地址",
