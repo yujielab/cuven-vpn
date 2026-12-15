@@ -168,3 +168,79 @@ func TestStallYieldBound(t *testing.T) {
 		t.Fatal("the switch off still yields")
 	}
 }
+
+// TestStallResumesAfterSamePathChange (the R21 review's G0-1): a stall that yields to a network change which ends on
+// the carrier's own path (Wi-Fi unavailable, then the same Wi-Fi back) is taken up again. Before, the network
+// change was debounced (nothing to move) and the stall it had cut short was dropped: nothing looked at the
+// carrier until the watchdog fired again.
+func TestStallResumesAfterSamePathChange(t *testing.T) {
+	EnableStallYield(true)
+	defer applyBuiltins("")
+	env := newTestEnv(t, true, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi, Flags: netpath.FlagIPv4}
+	cfg := env.cfg
+	cfg.Hint = wifi
+	client := failoverOpen(t, ctx, cfg)
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	m := client.mgr
+	before, debounced := ReadStallYieldStats(), m.pathDebounced.Load()
+
+	m.watchdog.Kick()
+	time.Sleep(40 * time.Millisecond) // the supervisor is waiting in confirmStall
+	client.NetworkChanged(netpath.Hint{})
+	client.NetworkChanged(wifi)
+	failoverWait(t, 5*time.Second, "the stall to be taken up again", func() bool {
+		return ReadStallYieldStats().Resumed == before.Resumed+1
+	})
+	after := ReadStallYieldStats()
+	if after.Cut != before.Cut+1 {
+		t.Fatalf("cuts %d, want %d: the network change did not cut the stall", after.Cut, before.Cut+1)
+	}
+	if m.pathDebounced.Load() == debounced {
+		t.Fatal("the same-path change was not debounced")
+	}
+	// The stall that came back runs to its end (the carrier answers its probe here): nothing is owed, nothing
+	// moved, and the tunnel works.
+	failoverWait(t, 5*time.Second, "the resumed stall to end", func() bool { return len(m.stallCh) == 0 })
+	time.Sleep(400 * time.Millisecond) // confirmStall's wait
+	if got := ReadStallYieldStats().Resumed; got != before.Resumed+1 {
+		t.Fatalf("the stall was resumed %d times, want once", got-before.Resumed)
+	}
+	if n := client.Counters().PathMigrations; n != 0 {
+		t.Fatalf("%d migrations on an unchanged path", n)
+	}
+	eventuallyRoundTrip(t, ctx, client, env.server.tun, 1280)
+}
+
+// TestStallResumeUnit: stallResume posts the stall once when one is owed, and a network change that moves the
+// carrier, or a stall handled to its end, owes nothing.
+func TestStallResumeUnit(t *testing.T) {
+	EnableStallYield(true)
+	defer applyBuiltins("")
+	m := &carrierManager{stallCh: make(chan struct{}, 1)}
+	s := &supervisor{}
+	before := ReadStallYieldStats().Resumed
+	m.stallResume(s)
+	if len(m.stallCh) != 0 {
+		t.Fatal("a stall was posted with none owed")
+	}
+	// A cut owes the stall.
+	_, end := m.stallScope(t.Context(), s, true)
+	(*m.raceCancel.Load())()
+	if !end() || !s.stallOwed {
+		t.Fatal("a cut stall is not owed")
+	}
+	m.stallResume(s)
+	m.stallResume(s)
+	if len(m.stallCh) != 1 || s.stallOwed || ReadStallYieldStats().Resumed != before+1 {
+		t.Fatalf("posted %d, owed %v, resumed %d", len(m.stallCh), s.stallOwed, ReadStallYieldStats().Resumed-before)
+	}
+	// A stall that runs to its end clears what an earlier cut left.
+	s.stallOwed = true
+	_, end = m.stallScope(t.Context(), s, true)
+	if end() || s.stallOwed {
+		t.Fatal("a stall handled to its end is still owed")
+	}
+}
