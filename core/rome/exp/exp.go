@@ -39,7 +39,11 @@ var builtin = map[string]string{
 	"cc-rttconfirm": "",
 	"cc-drain":      "",
 	"cc-lt-police":  "",
-	"cc-resume":     "",
+	// The loss-tolerant sender's loss book (R21, internal/cc/losstol lossbook.go): a spurious loss is refunded and
+	// an outage's rounds are not learned as random loss. Unit tests only, no lab row; cc-lossbook=off is the
+	// learning before it.
+	"cc-lossbook": "",
+	"cc-resume":   "",
 	// Recovery after an outage. probe-heard (R21, both ends; quic-go patch 58): the first packet heard while probe
 	// timeouts run is answered with one probe at once; the timer stays quic-go's. Unit tests only, no lab row.
 	"probe-heard":      "",
