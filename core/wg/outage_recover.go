@@ -148,7 +148,9 @@ func EnableTermWatch(on bool) { termWatch.Store(on) }
 
 // noteTermSend is called when a TCP-TERM connection sends towards the relay.
 func (m *carrierManager) noteTermSend() {
-	if m != nil && termWatch.Load() {
+	// A manager without a watchdog (one that was never started: the speculative tests' bare manager) has no stall
+	// to arm. Since term-watch became a built-in default this path runs there too, and dereferenced nil.
+	if m != nil && m.watchdog != nil && termWatch.Load() {
 		m.watchdog.NoteSend()
 	}
 }
