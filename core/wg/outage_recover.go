@@ -179,9 +179,21 @@ func (m *carrierManager) noteTermSend() {
 }
 
 // EnableOrderedRetransmit makes this process's QUIC connections retransmit a stream's lost data lowest offset first
-// (quic-go patch 48, cuven_retransmit.go; default off): the client's side of the relay's -ordered-retransmit, for a
-// TCP-TERM upload across a path migration.
-func EnableOrderedRetransmit(on bool) { quic.SetOrderedStreamRetransmission(on) }
+// (quic-go patch 48, cuven_retransmit.go): the client's side of the relay's -ordered-retransmit, for a TCP-TERM
+// upload across a path migration. Built in since R21 (orderedRetransmit, CUVEN_LAB_OFF name "ordered-retransmit").
+func EnableOrderedRetransmit(on bool) {
+	orderedRetransmit.Store(on)
+	quic.SetOrderedStreamRetransmission(on)
+}
+
+// orderedRetransmit is the built-in's switch (builtin.go): the fork's own switch is process-wide and has no
+// *atomic.Bool to put in builtinSwitches, so init copies this one into it. Process-wide also means a Rome session
+// in the same process orders its stream retransmissions the same way: no wire change, only the order in which a
+// sender resends its own lost STREAM frames.
+var orderedRetransmit atomic.Bool
+
+// applyOrderedRetransmit gives the fork the built-in's state.
+func applyOrderedRetransmit() { quic.SetOrderedStreamRetransmission(orderedRetransmit.Load()) }
 
 // pathProber is a carrier that can send one probe on a path event (the HTTPS/3 carrier, quic-go patch 58).
 type pathProber interface{ probeNow() }
