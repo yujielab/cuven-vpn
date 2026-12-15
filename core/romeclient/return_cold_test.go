@@ -75,12 +75,15 @@ func (r *coldRig) kinds() []CarrierKind {
 
 // A cold start that carrier T wins while QUIC works (the Q handshake lost a datagram and connected within the
 // race's grace) does not stay on T: the losing Q's handshake is the proof, and the session moves to Q although Q
-// never carried it (qSeen is false). T's connection is closed, as when the server sends GOAWAY 3.
+// never carried it (qSeen is false). T's connection is closed, as when the server sends GOAWAY 3. With
+// cold-keep-q=off the race closes its losing Q and the return dials Q again (the behaviour before the connection
+// was kept).
 func TestColdStartTWinsQProvenReturnsToQ(t *testing.T) {
 	r := newColdRig(t, map[dialKey]dialAnswer{
 		{CarrierQ, raceA}: {delay: 700 * time.Millisecond}, // after T's head start (at most 375 ms) and connect
 		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
 	})
+	exp.Set("recover-return-q=100,cold-keep-q=off")
 	started := make(chan error, 1)
 	go func() { started <- r.s.Start(context.Background()) }()
 	tc := r.next(t, CarrierT)
@@ -249,5 +252,139 @@ func TestColdReturnQOff(t *testing.T) {
 	}
 	if !low {
 		t.Fatal("with the switch off the head start still has its floor")
+	}
+}
+
+// cold-keep-q: the race's losing Q connection, complete within the grace, is not closed and dialed again: the
+// session moves onto that very connection as soon as it is there, without waiting for recover-return-q's first try
+// (5 s here) and without a third dial.
+func TestColdStartKeepsLosingQ(t *testing.T) {
+	r := newColdRig(t, map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 700 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	})
+	exp.Set("recover-return-q=5000")
+	started := make(chan error, 1)
+	began := time.Now()
+	go func() { started <- r.s.Start(context.Background()) }()
+	tc := r.next(t, CarrierT)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	r.waitCarrier(t, CarrierT)
+	q := r.next(t, CarrierQ) // the race's own Q connection: the session request arrives on it
+	r.waitCarrier(t, CarrierQ)
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("back on Q after %v: the kept connection should not wait for the first timed try (5 s)", took)
+	}
+	select {
+	case <-tc.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("T's connection was left open after the session moved to Q")
+	}
+	select {
+	case <-q.done:
+		t.Fatal("the kept Q connection was closed although the session is on it")
+	default:
+	}
+	if ks := r.kinds(); !slices.Equal(ks, []CarrierKind{CarrierQ, CarrierT}) {
+		t.Fatalf("dials %v, want the race's two and no more", ks)
+	}
+	if r.s.qSeen.Load() != true {
+		t.Fatal("Q carries the session now: qSeen should be set")
+	}
+}
+
+// A kept connection that nothing adopts is closed after spareHold; a second offer while one is held is refused; a
+// path change and the session's end close it at once; the switches turned off keep nothing.
+func TestSpareQBounded(t *testing.T) {
+	t.Cleanup(func() { exp.Set("") })
+	exp.Set("")
+	link, _ := testLink(t)
+	s := New(Config{Link: link})
+	defer s.Close()
+	rebind := func(func() (uint64, bool)) {}
+	closed := func(c *fakeCarrier, within time.Duration) bool {
+		select {
+		case <-c.done:
+			return true
+		case <-time.After(within):
+			return false
+		}
+	}
+	a, b := newFakeCarrier(), newFakeCarrier()
+	if !s.keepQUIC(fakeQ{a}, rebind) {
+		t.Fatal("the session did not take the connection")
+	}
+	if s.keepQUIC(fakeQ{b}, rebind) {
+		t.Fatal("a second connection was taken while one is held")
+	}
+	if closed(a, spareHold/2) {
+		t.Fatal("the kept connection was closed before its hold ran out")
+	}
+	if !closed(a, spareHold) {
+		t.Fatalf("an idle kept connection was still open after %v", spareHold+spareHold/2)
+	}
+	if s.takeSpare() != nil {
+		t.Fatal("a connection closed for idleness is still offered")
+	}
+
+	c := newFakeCarrier()
+	if !s.keepQUIC(fakeQ{c}, rebind) {
+		t.Fatal("not taken after the first one expired")
+	}
+	s.forgetQUIC() // a path change
+	if !closed(c, time.Second) {
+		t.Fatal("a path change left the kept connection open")
+	}
+
+	d := newFakeCarrier()
+	if !s.keepQUIC(fakeQ{d}, rebind) {
+		t.Fatal("not taken after a path change")
+	}
+	_ = s.Close()
+	if !closed(d, time.Second) {
+		t.Fatal("the session's end left the kept connection open")
+	}
+	if s.keepQUIC(fakeQ{newFakeCarrier()}, rebind) {
+		t.Fatal("an ended session took a connection")
+	}
+
+	for _, off := range []string{"cold-keep-q=off", "cold-return-q=off", "recover-return-q=off"} {
+		exp.Set(off)
+		s2 := New(Config{Link: link})
+		if s2.keepQUIC(fakeQ{newFakeCarrier()}, rebind) {
+			t.Fatalf("%s: a connection was kept", off)
+		}
+		_ = s2.Close()
+	}
+}
+
+// A kept connection's receive-window limit follows the attachment that adopts it: QUIC keeps one callback for the
+// connection's life, and the limit must be the one announced on the connection's current session stream.
+func TestWindowRefRebind(t *testing.T) {
+	var ref windowRef
+	if _, known := ref.limit(); known {
+		t.Fatal("a limit before any attachment")
+	}
+	first := &attachment{}
+	ref.rebind(first.streamWindow)
+	if _, known := ref.limit(); known {
+		t.Fatal("known before the first attachment's SETTINGS")
+	}
+	first.windowLimit.Store(1 << 20)
+	first.settingsSeen.Store(true)
+	if l, known := ref.limit(); !known || l != 1<<20 {
+		t.Fatalf("limit %d known=%v, want the first attachment's", l, known)
+	}
+	second := &attachment{}
+	ref.rebind(second.streamWindow)
+	if _, known := ref.limit(); known {
+		t.Fatal("after the adoption the old attachment's limit still applies: the new one has announced nothing yet")
+	}
+	second.windowLimit.Store(3 << 20)
+	second.settingsSeen.Store(true)
+	if l, known := ref.limit(); !known || l != 3<<20 {
+		t.Fatalf("limit %d known=%v, want the adopting attachment's", l, known)
 	}
 }
