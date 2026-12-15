@@ -82,6 +82,12 @@ type reliableWriter interface {
 	writeReliable(envelope []byte, tag sendq.Tag) bool
 }
 
+// streamBacklogged reports whether a Data envelope sealed now rides a backlogged reliable stream: the carrier is in
+// reliable carriage and its request stream has a packet or more unsent.
+func (s *https3Carrier) streamBacklogged() bool {
+	return s.reliable && s.stream != nil && s.ctx.Err() == nil && cuventransport.StreamBacklogged(s.stream, s.maxEnvelope())
+}
+
 func (s *https3Carrier) writeReliable(envelope []byte, tag sendq.Tag) bool {
 	if !s.reliable || s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false

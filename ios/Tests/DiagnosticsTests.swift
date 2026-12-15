@@ -725,7 +725,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(starting.cardText(now: at + 60), "iOS 在连接时结束了 VPN。请重试。")
         XCTAssertNil(starting.cardText(now: at + 3600), "an old record says nothing about this failure")
         XCTAssertEqual(LastStopRecord(event: .startFailed, code: 9, at: at).cardText(now: at),
-                       "读不到连接密钥。请在「设置 › 诊断」查看原因。")
+                       "读不到连接密钥。请在「其它 › 关于 › 诊断」查看原因。")
         // 主屏幕's words are plain and say what to do; 诊断 keeps the technical text for the same code.
         XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).cardText(now: at),
                        "连不上服务器。请检查网络，或联系服务器管理员。")

@@ -158,6 +158,13 @@ func (m *carrierManager) hibernate(s *supervisor) {
 	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter() {
 		return // the next loop turn arms the timer for the rest
 	}
+	if m.trm.openStreams() {
+		// A terminated TCP connection is open, however quiet (a push connection between its heartbeats): its
+		// CONNECT stream lives on this carrier and would die with it, where a connection inside WireGuard survives
+		// a hibernation. Look again a full hibernateAfter from now, not every second.
+		s.hibTimer = time.NewTimer(hibernateAfter())
+		return
+	}
 	m.hib.on.Store(true)
 	dbg("%p hibernate", m)
 	if f := m.hib.setKeepalive.Load(); f != nil {

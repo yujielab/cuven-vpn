@@ -181,7 +181,7 @@ func lossTol(o Options) congestion.Controller {
 	if (o == Options{}) || losstol.Default.OwnCore {
 		return losstol.NewQUIC()
 	}
-	cfg := losstol.Default
+	cfg := losstol.DefaultConfig() // with the loss book's switch (losstol.SetLossBook)
 	if o.Drain || o.Confirm {
 		b := o.bbr()
 		cfg.Inner = func() congestion.Controller { return congestion.BBRv1With(b) }

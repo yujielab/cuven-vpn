@@ -44,11 +44,11 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # -rome-resume-session-kb 8192 defaults) are on in every Rome row and left this list (rome-builtin2, 12/9): the
 # "Rome" row measures the defaults. What is left are the HELD switches (docs/research/rome-builtin.md), on top of
 # the defaults (pmtu1500 left the list, R21): nofullpad (a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
-# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured), recover-probe and
-# recover-probe-relay (a 200 ms probe series into an outage is a tell). procs=1 overrides the fair cost
+# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured). recover-probe and
+# recover-probe-relay left the list in R21: removed, probe-heard is built in instead. procs=1 overrides the fair cost
 # cell's GOMAXPROCS for Rome-held's client. A built-in switch is turned off for an A/B with name=off (no commas).
 ROME_HELD_SWITCHES=${ROME_HELD_SWITCHES:-"
-  rexp:nofullpad cexp:procs=1 rexp:gc-relay=50 cexp:recover-probe rexp:recover-probe-relay
+  rexp:nofullpad cexp:procs=1 rexp:gc-relay=50
 "}
 #
 # Solomon all's switches ("Solomon all" in the tables): cuven-matrix -solomon keys, on top of today's 标准 (obf:1,transport:0,cc:0).
@@ -83,8 +83,11 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # rival arms FIELDLAB_BIN/hysteria and FIELDLAB_BIN/xray plus root, ip, tc and tcpdump (Reality's netns).
 # final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
 # a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
+# final-handover.sh: 3.3 h estimated from its scenario lengths, never run on this tree (prep, SGT 12/15): the mobile
+# handover cell, scenarios bbm and mbb on every row and the controls steady1, steady3, steady10 and dip on the own
+# rows; needs root, network namespaces and the pinned rivals.
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1
+  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1 final-handover.sh:3.3
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -181,10 +184,10 @@ check_switches() {
 		return 1
 	fi
 	# The Rome row ("Rome-held") prices only HELD switches on top of the shipped defaults (docs/research/rome-builtin.md:
-	# nofullpad, procs, gc-relay, recover-probe, recover-probe-relay — pmtu1500 left the list, R21). A built-in default
+	# nofullpad, procs, gc-relay — pmtu1500 left the list and recover-probe was removed, R21). A built-in default
 	# belongs off this list; a key that is neither built-in nor held is a typo or a dropped switch that would quietly
 	# skew the final row, so the check refuses it.
-	local held known=" nofullpad procs gc-relay recover-probe recover-probe-relay " unheld=()
+	local held known=" nofullpad procs gc-relay " unheld=()
 	for t in $ROME_HELD_SWITCHES; do
 		case "$t" in
 		exp:* | rexp:* | cexp:*) held=${t#*:} ;;
@@ -233,7 +236,7 @@ copybar() { # copybar FINAL OUT...: every verdict file into FINAL
 	cb() { (cd "$ROOT/core" && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-copybar "$@"); }
 	# COPYBAR.md judges the shipped row (copybar Defaults: "Rome" against the better rival, base "Rome-held").
 	cb "$@" >"$final/COPYBAR.md"
-	# The held row's own standing against the rivals (what holding nofullpad + recover-probe would score), base the
+	# The held row's own standing against the rivals (what the held nofullpad, procs=1 and gc-relay=50 would score), base the
 	# shipped Rome.
 	cb -rome Rome-held -base Rome "$@" >"$final/COPYBAR-today.md"
 	# Cost rule (R21): the protocol/cost cell is Rome-socks (cuven-rome-labclient over SOCKS) against the better

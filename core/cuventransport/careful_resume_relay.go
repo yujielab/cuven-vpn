@@ -3,8 +3,11 @@ package cuventransport
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,12 +40,16 @@ func SetRelayCarefulResume(on bool) {
 func RelayCarefulResume() bool { return !relayResumeOff.Load() }
 
 const (
-	relayResumeTTL      = 5 * time.Minute
-	relayResumeEntries  = 4096
-	relayResumeEvery    = time.Second
-	relayResumeHold     = 8 * time.Second
-	relayResumeMinCwnd  = 32 * 1252 // quic-go's initial window: nothing to gain below it
-	relayResumeRearmFor = 15 * time.Second
+	relayResumeTTL     = 5 * time.Minute
+	relayResumeEntries = 4096
+	relayResumeEvery   = time.Second
+	// relayResumeIdleEvery bounds the sampler's back-off on a session without traffic, and relayResumeBusyBytes
+	// is what a sampling interval must receive to count as traffic (more than a keepalive's acknowledgements).
+	relayResumeIdleEvery = 8 * time.Second
+	relayResumeBusyBytes = 2048
+	relayResumeHold      = 8 * time.Second
+	relayResumeMinCwnd   = 32 * 1252 // quic-go's initial window: nothing to gain below it
+	relayResumeRearmFor  = 15 * time.Second
 )
 
 type relayResumeSample struct {
@@ -177,38 +184,51 @@ func (s *relayResumeSession) arm() {
 	}
 }
 
-func (s *relayResumeSession) sample(done <-chan struct{}) {
-	tick := time.NewTicker(relayResumeEvery)
-	defer tick.Stop()
-	var received uint64
-	var best relayResumeSample
-	for {
-		select {
-		case <-done:
-			return
-		case now := <-tick.C:
-			if !RelayCarefulResume() {
-				continue
-			}
-			st := s.conn.ConnectionStats()
-			delivering := st.BytesReceived > received // the client's ACKs came back: not an outage's window
-			received = st.BytesReceived
-			if !delivering || st.SmoothedRTT <= 0 {
-				continue
-			}
-			if now.Sub(best.at) > relayResumeHold || st.CongestionWindow >= best.cwnd {
-				best = relayResumeSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
-			}
-			if best.cwnd <= relayResumeMinCwnd {
-				continue
-			}
-			prefix, ok := relayResume.prefix(s.conn.RemoteAddr())
-			if !ok {
-				continue
-			}
-			relayResume.put(s.id, relayResumeSample{cwnd: best.cwnd, rtt: best.rtt, prefix: prefix, at: now})
+// relayIdleSamplerOff is the lab's kill-switch for the sampler's back-off: "idle-sampler" in CUVEN_LAB_OFF, read
+// once at start (the client's half is wg's built-in of the same name).
+var relayIdleSamplerOff = func() bool {
+	for _, name := range strings.Split(os.Getenv("CUVEN_LAB_OFF"), "+") {
+		if strings.TrimSpace(name) == "idle-sampler" {
+			return true
 		}
 	}
+	return false
+}()
+
+func (s *relayResumeSession) sample(done <-chan struct{}) {
+	var received uint64
+	var best relayResumeSample
+	// A session that receives nothing but keepalives is sampled ever more rarely, up to relayResumeIdleEvery (R21
+	// mobile-10): its samples were never kept, and a relay holds many idle sessions. Traffic restores the period at
+	// the next sample.
+	o := idletick.Options{Backoff: relayResumeIdleEvery}
+	if relayIdleSamplerOff {
+		o.Backoff = 0 // the lab's kill-switch: every second, as before R21
+	}
+	idletick.Run(done, relayResumeEvery, o, func(now time.Time) bool {
+		if !RelayCarefulResume() {
+			return false
+		}
+		st := s.conn.ConnectionStats()
+		delivering := st.BytesReceived > received // the client's ACKs came back: not an outage's window
+		busy := st.BytesReceived >= received+relayResumeBusyBytes
+		received = st.BytesReceived
+		if !delivering || st.SmoothedRTT <= 0 {
+			return busy
+		}
+		if now.Sub(best.at) > relayResumeHold || st.CongestionWindow >= best.cwnd {
+			best = relayResumeSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
+		}
+		if best.cwnd <= relayResumeMinCwnd {
+			return busy
+		}
+		prefix, ok := relayResume.prefix(s.conn.RemoteAddr())
+		if !ok {
+			return busy
+		}
+		relayResume.put(s.id, relayResumeSample{cwnd: best.cwnd, rtt: best.rtt, prefix: prefix, at: now})
+		return busy
+	})
 }
 
 // relayResumeOnMigration is the listener's quic.Config.ResumeOnMigration: a client that moved within its address

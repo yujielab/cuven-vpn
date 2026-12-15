@@ -106,6 +106,8 @@ type FECSession struct {
 
 	mu sync.Mutex
 	// sender
+	gate      func() (bool, float64) // SetRepairGate; nil: none
+	paused    bool                   // the gate's last reading
 	next      uint32
 	ctl       *fec.Controller
 	enc       *fec.Encoder
@@ -147,6 +149,8 @@ type FECSession struct {
 	collect     func([]byte)
 	// ord is ordered release (fec_order.go; R18 proposal, off unless SetOrdered).
 	ord fecOrder
+	// sparse is sparse real-time repair (fec_sparse.go; Cuven Rome's udpfec only, off unless SetSparseRepair).
+	sparse fecSparse
 	// coverMsgs: cover goes as numbered SeqData and arriving cover messages are dropped (fec_cover.go, P6).
 	coverMsgs bool
 }
@@ -162,6 +166,32 @@ func NewFECSession(port FECPort, limiter FECLimiter, counters *FECCounters, cons
 	s.ctl = fec.NewController(false, 0)
 	s.collect = s.collectLocked
 	return s
+}
+
+// SetRepairGate gives the session its carrier's gate (gated_carriage.go, NEG rcg): while gate reports paused, this
+// side's data rides the reliable stream, so a source is numbered and sent as before but stays outside the encoder
+// (fec.Encoder.Skip, as an unprotected source: the peer's decoder does not expect it in a repair) and the resend
+// ring, and no repair is made. When the gate opens, the level is raised at once to what the gate's own measure of
+// the connection's loss calls for (fec.Controller.Seed): the peer's reports saw no loss on the stream, so the
+// controller would otherwise start from off. Repairs made after that cover only sources sent since, plus any still
+// in the window from before the pause. Call it before the first send; nil: no gate.
+func (s *FECSession) SetRepairGate(gate func() (paused bool, loss float64)) {
+	s.mu.Lock()
+	s.gate = gate
+	s.mu.Unlock()
+}
+
+// gateLocked reads the gate and handles its opening.
+func (s *FECSession) gateLocked(now time.Duration) bool {
+	if s.gate == nil {
+		return false
+	}
+	paused, loss := s.gate()
+	if s.paused && !paused && s.ctl.Seed(loss, now) {
+		s.applyLevelLocked(now)
+	}
+	s.paused = paused
+	return paused
 }
 
 // SeedLoss raises the repair level at once to what loss (a fraction, from outside the peer's reports) calls for
@@ -268,6 +298,13 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 		e.seq, e.at, e.used, e.left = seq, now, len(msg) <= len(e.msg), fecOrderResends
 		e.n = copy(e.msg[:], msg)
 	}
+	if s.gateLocked(now) {
+		// Stream-borne (SetRepairGate): numbered, unprotected, not resendable.
+		if s.enc != nil {
+			s.enc.Skip(seq)
+		}
+		return
+	}
 	if s.enc == nil {
 		// Freed while quiet (fecIdle) at a level above off: allocate again, unless the limiter capped the session.
 		lv, l := s.ctl.Level()
@@ -293,10 +330,14 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 		s.forceCredit = min(s.forceCredit+2*float64(l.Repairs)/float64(l.Step), 2)
 	}
 	s.repairsLocked(s.enc.Add(seq, msg))
+	s.sparseRepairLocked(now, len(msg))
 	s.armLocked(now)
 }
 
 func (s *FECSession) repairsLocked(n int) {
+	if s.paused {
+		return // SetRepairGate: what is owed waits for the gate to open and then covers the window as it is
+	}
 	for range n {
 		s.repairBuf = s.enc.NextRepair(s.repairBuf[:0])
 		if len(s.repairBuf) == 0 {
@@ -640,7 +681,7 @@ func (s *FECSession) tickLocked() {
 	if active && now-s.lastReport >= fecReportEvery {
 		s.reportDue, s.lastReport = true, now
 	}
-	if s.enc != nil && s.enc.Pending() > 0 {
+	if s.enc != nil && s.enc.Pending() > 0 && !s.gateLocked(now) {
 		_, minRTT := s.port.RTT()
 		if n := min(2, int(s.forceCredit)); n > 0 && now-s.pendSince >= max(minRTT/8, fecMinForce) {
 			s.forceCredit -= float64(n)

@@ -113,7 +113,7 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   ends holds Hysteria 2's band at 1–3 % loss, NewReno does not). It applies only to `trm` sessions without a `tcc`
   or `bb3` grant of their own, and never to others. A failed switch keeps the relay-wide controller. Counted in
   `carrier_cc_bbr1`.
-- **Counters (descriptive).** `carrier_tcp_streams`, `carrier_tcp_refused`, `carrier_tcp_dial_failed`. No
+- **Counters (descriptive).** `carrier_tcp_streams`, `carrier_tcp_refused`, `carrier_tcp_dial_failed`, and the high-water mark `carrier_tcp_session_peak` (the most connections one session had terminated at once). No
   destination, no address, nothing logged or persisted.
 
 ## What the relay sees (plain statement for the README)

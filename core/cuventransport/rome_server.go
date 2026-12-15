@@ -21,9 +21,11 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/flowcopy"
 	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
@@ -104,6 +106,9 @@ const (
 // RomeServer is the Rome server. It is safe for concurrent use.
 type RomeServer struct {
 	opts RomeOptions
+	// replaced counts the ROME_GOAWAYs with reason 3 handed to a connection whose session moved to another
+	// (Replaced; an operator's and the tests' counter).
+	replaced atomic.Uint64
 	// keyMu guards keyEpoch, the last keySince a reload gave (ApplyUsers): each later one is at least a second on.
 	keyMu    sync.Mutex
 	keyEpoch time.Time
@@ -305,6 +310,9 @@ func (s *RomeServer) UsersDigest() string { return s.users.Load().digest }
 func (s *RomeServer) Users() int { return len(s.users.Load().byID) }
 
 // Sessions returns the number of live sessions.
+// Replaced returns how many connections were told, with ROME_GOAWAY 3, that their session moved to another one.
+func (s *RomeServer) Replaced() uint64 { return s.replaced.Load() }
+
 func (s *RomeServer) Sessions() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -333,6 +341,35 @@ type romeConn struct {
 	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched, carrier Q); nil with
 	// the switch off and on carrier T.
 	budget *sched.Budget
+	// losses dates the connection's declared losses for the flow-start copies (core/rome/flowcopy; carrier Q).
+	losses flowcopy.Watch
+}
+
+// flowCopy makes a new flow's response stream send its start in at most flowcopy.Copies more packets (one frame
+// each, with the stream's first bytes sent by then: the 200, and the answer's first bytes when they follow within
+// the spacing) when the flow is armed (flowcopy.Arm:
+// flowcopy-relay, a completed handshake, and a loss this connection declared in the last flowcopy.Window, or the
+// lab's flowcopy-always). Call it before the stream's first write (the 200).
+func (rc *romeConn) flowCopy(str *http3.Stream) {
+	if rc.carrier != romeQ || rc.quic == nil || str == nil {
+		return
+	}
+	complete := false
+	select {
+	case <-rc.quic.HandshakeComplete():
+		complete = true
+	default:
+	}
+	if !flowcopy.Arm(exp.On(flowcopy.Relay), complete, exp.On(flowcopy.Always), &rc.losses,
+		rc.quic.ConnectionStats().PacketsLost, time.Now()) {
+		return
+	}
+	if q := str.QUICStream(); q != nil {
+		q.SetRepeat(flowcopy.Below, FlowDupSpacing, flowcopy.Busy)
+		q.SetRepeatCopies(flowcopy.Copies)
+		q.SetRepeatWhole(true)
+		flowcopy.RelayArmed.Add(1)
+	}
 }
 
 // close ends the connection: an authorized connection is exempt from eviction, so it must not outlive its session.
@@ -399,7 +436,7 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
 		w.WriteHeader(status)
 		return true
 	case session:
-		romeProbeDemand(conn, true)
+		romeProbeOnHeard(conn) // probe-heard (rome_recover.go): admitted sessions only
 		s.serveSession(w, r, rc)
 	default:
 		s.serveTCPFlow(w, r, rc)

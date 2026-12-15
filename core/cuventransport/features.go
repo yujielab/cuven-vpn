@@ -91,6 +91,10 @@ const (
 	NegUtm   NegBit = 24 // UDP-TERM (docs/design/UDP-TERM.md): with trm, the relay terminates UDP flows on CONNECT-UDP requests
 	NegUfec  NegBit = 25 // UDP-TERM loss repair (udpterm_fec.go): with utm, FEC on terminated flows' own context IDs
 	NegAlt   NegBit = 26 // 备用服务器地址 (security review M6): the relay sends its alternate addresses (ae) inside the tunnel
+	// NegRCG asks for gated reliable carriage on HTTPS/3 (gated_carriage.go; 智能): fec, dup and spl stay, and each
+	// sender moves its data envelopes to capsules on the request stream only while its path is lossy and it is
+	// backlogged. No controller changes. Never granted together with rc.
+	NegRCG NegBit = 27
 	// NegRC asks for reliable download on HTTPS/3. The relay sends WireGuard ciphertext as capsules on the
 	// request stream under BBRv1 (reliable_carriage.go). The client's upload is unchanged.
 	NegRC NegBit = 39
@@ -107,7 +111,7 @@ var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
 	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1", NegSpc: "spc",
-	NegUtm: "utm", NegUfec: "ufec", NegAlt: "alt",
+	NegUtm: "utm", NegUfec: "ufec", NegAlt: "alt", NegRCG: "rcg",
 	NegOrd: "ord", NegRC: "rc",
 }
 

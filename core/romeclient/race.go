@@ -11,6 +11,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // The dial race (A1, ROME-CLIENT §6):
@@ -100,19 +101,50 @@ func carrierOrder(cfg *Config) []CarrierKind {
 	return kinds
 }
 
+// quicInitialPTO is quic-go's first probe timeout: an Initial that is lost is sent again this long after the first
+// (an initial RTT of 100 ms: 100 + 4 × 50).
+const quicInitialPTO = 300 * time.Millisecond
+
 // headStart is how long the second carrier waits for the first: max(300 ms, 3 × the network's RTT) × U[0.75, 1.25],
-// at most maxHeadStart.
+// never less than one lost Initial takes to be repaired (quic-go's first probe timeout and one and a half of the
+// network's remembered round trips: the resent Initial out, the server's flight back, the client's Finished out),
+// at most maxHeadStart. Without that floor the head start could be 225 ms, and on a lossy path a QUIC handshake
+// that lost a single datagram lost the race to TCP, which then carried the whole session.
 func headStart(network string) time.Duration {
-	base := max(minHeadStart, 3*carrierMemory.RTT(network))
-	return min(maxHeadStart, time.Duration(float64(base)*(0.75+rand.Float64()/2)))
+	rtt := carrierMemory.RTT(network)
+	base := max(minHeadStart, 3*rtt)
+	h := time.Duration(float64(base) * (0.75 + rand.Float64()/2))
+	if exp.On(expColdReturnQ) {
+		h = max(h, quicInitialPTO+rtt*3/2)
+	}
+	return min(maxHeadStart, h)
 }
 
-// leg is one carrier's dial outcome.
+// leg is one carrier's dial outcome. rebind, on a carrier Q leg, points the connection's receive-window limit at
+// another attachment's (windowRef): a connection the session keeps past its race is adopted by a later attachment.
 type leg struct {
-	kind CarrierKind
-	c    Carrier
-	err  error
+	kind   CarrierKind
+	c      Carrier
+	err    error
+	rebind func(limit func() (uint64, bool))
 }
+
+// windowRef is a connection's receive-window limit that can be pointed at another attachment. QUIC keeps the
+// limit's callback for the life of the connection, and the limit must be the one announced on that connection
+// (resume.go, streamWindow): a kept connection starts with its dial's and is given its new attachment's when one
+// adopts it.
+type windowRef struct {
+	fn atomic.Pointer[func() (uint64, bool)]
+}
+
+func (r *windowRef) limit() (uint64, bool) {
+	if fn := r.fn.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return 0, false
+}
+
+func (r *windowRef) rebind(limit func() (uint64, bool)) { r.fn.Store(&limit) }
 
 // raceAddr races kinds (one or two) to one address within budget.
 func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.AddrPort, budget time.Duration,
@@ -158,9 +190,18 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 		if k != CarrierQ {
 			e = nil
 		}
+		legCfg, rebind := cfg, (func(func() (uint64, bool)))(nil)
+		if k == CarrierQ && cfg.streamWindow != nil && cfg.keepQUIC != nil {
+			// Carrier Q's own copy of the dial's settings, with a limit that a later attachment can take over.
+			ref := &windowRef{}
+			ref.rebind(cfg.streamWindow)
+			own := *cfg
+			own.streamWindow = ref.limit
+			legCfg, rebind = &own, ref.rebind
+		}
 		go func() {
-			c, err := dialOne(raceCtx, cfg, k, addr, cache, e)
-			legs <- leg{k, c, err}
+			c, err := dialOne(raceCtx, legCfg, k, addr, cache, e)
+			legs <- leg{k, c, err, rebind}
 		}()
 	}
 	start(kinds[0])
@@ -228,6 +269,7 @@ func settleEarly(cfg *Config, mem *netpath.CarrierMemory, c Carrier) {
 	select {
 	case <-c.HandshakeComplete():
 		rememberIn(mem, cfg, c, false)
+		cfg.proveQUIC()
 	case <-c.Done():
 		mem.SetQUICBlocked(cfg.Network, true, cfg.now())
 	}
@@ -256,10 +298,17 @@ func settleQUIC(cfg *Config, mem *netpath.CarrierMemory, legs <-chan leg, n int,
 					go settleEarly(cfg, mem, l.c)
 					continue
 				}
-				_ = l.c.Close()
 				if !decided {
 					rememberIn(mem, cfg, l.c, false)
 					decided = true
+					// T carries the session, and QUIC works here: recover-return-q may go back, on this very
+					// connection when the session keeps it (cold-keep-q), else on one it dials.
+					if cfg.keepQUIC == nil || l.rebind == nil || !cfg.keepQUIC(l.c, l.rebind) {
+						_ = l.c.Close()
+					}
+					cfg.proveQUIC()
+				} else {
+					_ = l.c.Close()
 				}
 			case !decided && !isCancel(l.err):
 				blocked, decided = true, true
@@ -346,6 +395,14 @@ func contains(kinds []CarrierKind, k CarrierKind) bool {
 }
 
 // now is the session's clock.
+// proveQUIC tells the session that a carrier Q connection completed its handshake on this network although
+// carrier T won the race (recover.go, returnToQ).
+func (c *Config) proveQUIC() {
+	if c.quicProven != nil {
+		c.quicProven()
+	}
+}
+
 func (c *Config) now() time.Time {
 	if c.Now != nil {
 		return c.Now()

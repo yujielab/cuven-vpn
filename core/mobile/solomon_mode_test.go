@@ -20,9 +20,9 @@ func modeConfig(t *testing.T, highSecurity bool) string {
 	repair, dup := pushLossFeatures(true, m.high)
 	tickets := &profileCaches{}
 	e.useTicketCaches(tickets, m.high)
-	return fmt.Sprintf("strict=%v tickets=%v cc=%s auto=%v carrierEngine=%v term=%v repair=%v dup=%v ackshape=%v pqInCarrier=%v",
+	return fmt.Sprintf("strict=%v tickets=%v cc=%s auto=%v carrierEngine=%v term=%v repair=%v dup=%v ackshape=%v pqInCarrier=%v rcg=%v",
 		m.strictPolicy, e.tickets.caches != nil, ccLabel(int64(cc)), chooser != nil, !e.smartHigh.Load() && smartCarrier.Load(), term,
-		repair, dup, ackShapeOn(m.high), m.pqInCarrier)
+		repair, dup, ackShapeOn(m.high), m.pqInCarrier, reliableGatedConfig(true, m))
 }
 
 // TestSolomonModeEffectiveConfig pins each mode's effective configuration, with no saved ids (the app without
@@ -36,37 +36,37 @@ func TestSolomonModeEffectiveConfig(t *testing.T) {
 		on, off                []string
 	}{
 		{name: "legacy 标准", conditions: "cuven,https3",
-			want: "strict=false tickets=true cc=auto auto=true carrierEngine=true term=true repair=true dup=true ackshape=true pqInCarrier=false",
+			want: "strict=false tickets=true cc=auto auto=true carrierEngine=true term=true repair=true dup=true ackshape=true pqInCarrier=false rcg=false",
 			on:   []string{experimentTCPTerm, experimentFastResume, experimentACKShape}},
 		// Before the mode API the extension passes highSecurity = profile.strict: 智能 runs as 高安全.
 		{name: "legacy 智能", conditions: "cuven,https3,smart", highSecurity: true,
-			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true",
+			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true rcg=false",
 			off:  []string{experimentTCPTerm, experimentUDPTerm, experimentFastResume, experimentACKShape}},
 		{name: "legacy 高安全", conditions: "cuven,https3,high", highSecurity: true,
-			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true",
+			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true rcg=false",
 			off:  []string{experimentTCPTerm, experimentFastResume, experimentACKShape}},
 		{name: "标准", mode: "standard", conditions: "cuven,https3",
-			want: "strict=false tickets=true cc=auto auto=true carrierEngine=true term=true repair=true dup=true ackshape=true pqInCarrier=false",
+			want: "strict=false tickets=true cc=auto auto=true carrierEngine=true term=true repair=true dup=true ackshape=true pqInCarrier=false rcg=false",
 			on:   []string{experimentTCPTerm, experimentFastResume, experimentACKShape}},
 		// 智能: relay-blind, its carrier engine and 自动 controller on, and the defaults it does not exclude.
 		{name: "智能", mode: "smart", conditions: "cuven,https3,smart", highSecurity: true,
-			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true",
+			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true rcg=false",
 			on:   []string{experimentFastResume, experimentACKShape, experimentCoalesce},
 			off:  []string{experimentTCPTerm, experimentUDPTerm, experimentEarlySettings}},
 		// The app's conditions may still say only cuven,https3: the mode alone makes it 智能.
 		{name: "智能 by the mode alone", mode: "smart", conditions: "cuven,https3",
-			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true",
+			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true rcg=false",
 			on:   []string{experimentFastResume, experimentACKShape},
 			off:  []string{experimentTCPTerm, experimentUDPTerm}},
 		{name: "高安全", mode: "high", conditions: "cuven,https3,high", highSecurity: true,
-			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true",
+			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true rcg=false",
 			off:  []string{experimentTCPTerm, experimentFastResume, experimentACKShape}},
 		// The strictest wins: a 高安全 profile is never run as 智能 or 标准 because of the mode.
 		{name: "智能 mode, 高安全 conditions", mode: "smart", conditions: "cuven,https3,high", highSecurity: true,
-			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true",
+			want: "strict=true tickets=false cc=newreno auto=false carrierEngine=false term=false repair=false dup=false ackshape=false pqInCarrier=true rcg=false",
 			off:  []string{experimentTCPTerm, experimentFastResume, experimentACKShape}},
 		{name: "标准 mode, 智能 conditions", mode: "standard", conditions: "cuven,https3,smart",
-			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true",
+			want: "strict=true tickets=true cc=auto auto=true carrierEngine=true term=false repair=true dup=true ackshape=true pqInCarrier=true rcg=false",
 			off:  []string{experimentTCPTerm, experimentUDPTerm}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -145,14 +145,16 @@ func TestSolomonReliableDownload(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, conditions string
 		strict, https, want    bool
+		gated                  bool // ReliableGated with the lab's opt-in: 智能 over HTTPS/3 only, never beside ReliableDownload
 	}{
-		{"legacy 高安全", "", "cuven,https3,high", true, true, true},
-		{"legacy 智能", "", "cuven,https3,smart", true, true, false},
-		{"高安全", "high", "cuven,https3", false, true, true},
-		{"智能", "smart", "cuven,https3", true, true, false},
-		{"标准", "standard", "cuven,https3", false, true, false},
-		{"strictest wins", "smart", "cuven,https3,high", true, true, true},
-		{"raw UDP", "high", "cuven,rawudp,high", true, false, false},
+		{"legacy 高安全", "", "cuven,https3,high", true, true, true, false},
+		{"legacy 智能", "", "cuven,https3,smart", true, true, false, false},
+		{"高安全", "high", "cuven,https3", false, true, true, false},
+		{"智能", "smart", "cuven,https3", true, true, false, true},
+		{"标准", "standard", "cuven,https3", false, true, false, false},
+		{"strictest wins", "smart", "cuven,https3,high", true, true, true, false},
+		{"raw UDP", "high", "cuven,rawudp,high", true, false, false, false},
+		{"智能 raw UDP", "smart", "cuven,rawudp", true, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(wg.LabOffEnv, "")
@@ -182,9 +184,26 @@ func TestSolomonReliableDownload(t *testing.T) {
 				}
 			}
 			start(tc.want)
+			if got.ReliableGated {
+				t.Error("ReliableGated without the lab's opt-in: smart-rcg is held, off by default")
+			}
+			wg.EnableSmartGatedCarriage(true)
+			t.Cleanup(func() { wg.EnableSmartGatedCarriage(false) })
+			start(tc.want)
+			if got.ReliableGated != tc.gated || got.ReliableGated && (got.ReliableDownload || !got.LossRepair || got.TCPTermination) {
+				t.Errorf("ReliableGated = %v, want %v (download %v, repair %v, term %v)", got.ReliableGated, tc.gated,
+					got.ReliableDownload, got.LossRepair, got.TCPTermination)
+			}
 			if tc.want {
 				t.Setenv(wg.LabOffEnv, "rc")
 				start(false)
+			}
+			if tc.gated {
+				wg.EnableSmartGatedCarriage(false)
+				start(false)
+				if got.ReliableGated {
+					t.Error("ReliableGated after the opt-in was turned off")
+				}
 			}
 		})
 	}

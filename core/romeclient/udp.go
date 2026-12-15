@@ -32,6 +32,7 @@ func init() {
 	newUDPMux = func(s *Session) udpMux {
 		m := newUDPFlows(s.cfg.Now)
 		m.await = s.awaitOffered
+		m.kick = s.kickSupervise // quiet.go
 		return m
 	}
 }
@@ -67,6 +68,8 @@ type udpFlows struct {
 	// sent is the time of the last payload sent (unix nanoseconds): the session counts as active within a second of
 	// it, so a UDP-only session gets pings and the dead-path rule (R3).
 	sent atomic.Int64
+	// kick, when set, tells the session's supervise that a payload was sent (quiet.go).
+	kick func()
 
 	mu      sync.Mutex
 	att     Attachment // nil while detached
@@ -445,6 +448,9 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 	}
 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
 	u.m.sent.Store(u.m.now().UnixNano())
+	if u.m.kick != nil {
+		u.m.kick()
+	}
 	if u.m.await != nil {
 		u.m.await()
 	}

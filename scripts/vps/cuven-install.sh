@@ -2413,6 +2413,13 @@ write_unit() {
             arguments+=" -udp-termination-fec"
         fi
     fi
+    # Lost stream data is resent lowest offset first (built in since R21: a
+    # download resumes with its first missing bytes after the client changes
+    # network). The relay's default is on; the unit says so on builds that
+    # have the flag, beside the TCP termination whose downloads it serves.
+    if ((TCP_TERM)) && relay_has_flag ordered-retransmit; then
+        arguments+=" -ordered-retransmit"
+    fi
     # The relay's -early-data defaults on in newer builds, so "off" is passed
     # explicitly to any build that has the flag.
     if ((EARLY_DATA)); then

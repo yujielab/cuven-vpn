@@ -62,6 +62,7 @@ type romeSession struct {
 	isAttached atomic.Bool   // The current connection's session request arrived.
 	padding    atomic.Uint64 // The client's PADDING setting.
 	ackNow     chan struct{}
+	ackFlows   chan struct{} // a TCP flow opened: the acknowledger's ticks are needed again (rome_quiet.go)
 
 	// Downlink accounting for padding: real bytes (flows and control capsules) and padding bytes sent to the
 	// client, and when real bytes were last sent (unix nanoseconds).
@@ -95,7 +96,7 @@ type romeSession struct {
 }
 
 func newRomeSession(srv *RomeServer, user *romeUser, rc *romeConn) *romeSession {
-	s := &romeSession{srv: srv, user: user, conn: rc, done: make(chan struct{}), ackNow: make(chan struct{}, 1),
+	s := &romeSession{srv: srv, user: user, conn: rc, done: make(chan struct{}), ackNow: make(chan struct{}, 1), ackFlows: make(chan struct{}, 1),
 		detachCh: make(chan struct{}), udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{},
 		budget: &romeBudget{limit: int64(srv.opts.ResumeSessionBuffer)}}
 	s.startAttachTimer()
@@ -255,7 +256,9 @@ func (s *romeSession) resume(rc *romeConn) bool {
 			if oldControl != nil {
 				sent := make(chan struct{})
 				go func() {
-					_ = oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0))
+					if oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0)) == nil {
+						s.srv.replaced.Add(1)
+					}
 					close(sent)
 				}()
 				select {
