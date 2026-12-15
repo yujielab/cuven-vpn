@@ -31,7 +31,7 @@ emulation, few runs). The single final run decides every cell.
 | Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms | reconnect, final row |
 | Idle wake-ups | behind (486 vs 354/h) | keepers 216/h; hibernation ported (resume 3 ms) | final-idle.sh in the final run |
 | Relay IP blocked | behind (single endpoint) | 2.42 s (all) / 3.08 s (alt alone) vs urltest ≈97 s (in-process n=10, two loopback addresses; rival reused); 备用服务器地址 off by default, solomon-multiendpoint | final-ipblock.sh; owner: second addresses and the iOS "ha" path |
-| Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm | cc, final row |
+| Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm; R20: the drain is bounded (drainmax=2), same queue alone, 0.67–0.80 of the link beside CUBIC on 1 BDP vs 0.37–0.41 (sim) | cc, final row |
 | Survives a QUIC or TCP block | tie (both survive) | time to recover ≈0.4 s vs ≈97 s (earlier measurement) | final-block.sh or the udpblock path |
 | Clean in-tunnel h3 | behind (−14 to −18 %) | 17.51–17.62 vs lab HY2 16.90 (+3.6 %; emulation n=3–5); both ceilings ≈17.8 on a 1500 path; TUN 1376 adds +0.9 % | a lead of 5 % or more needs UDP termination in 标准: owner's decision |
 | 高安全/优先TCP under loss | behind (0.7 vs 18.5) | 8.3–9.7 (rc, in-process n=3) | larger inner MTU (goodput's plumbing) and proactive repair; uncertain |

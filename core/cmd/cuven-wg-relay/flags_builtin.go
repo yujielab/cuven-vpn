@@ -10,7 +10,8 @@ import (
 
 // Solomon's built-in carrier controllers, the relay's half (docs/research/SOLOMON-CC.md; the client's half is
 // wg.SolccBuiltin):
-//   - -solomon-cc (default solomonCCBuiltin): the downlink senders' solcc setting, drain-to-target, min-RTT
+//   - -solomon-cc (default solomonCCBuiltin): the downlink senders' solcc setting, drain-to-target bounded to two
+//     phases (drainmax=2: it yields only while the queue can be drained), min-RTT
 //     confirmation and losstol's 40 % pay-back, policer guard and fast floor. "off" keeps shipped BBRv1 and losstol.
 //     CUVEN_R18_SOLCC, when set, still decides (the lab's arms).
 //   - -down-losstol (default on): a TCP-TERM session's bb1 grant gets the trm downlink's loss-tolerant controller
@@ -20,13 +21,13 @@ import (
 // asked for, so an older client is served as it asks.
 
 // solomonCCBuiltin is wg.SolccBuiltin (TestSolomonCCBuiltinMatchesClient).
-const solomonCCBuiltin = "drain+confirm+ltmax=40+ltpolice+ltfast"
+const solomonCCBuiltin = "drain+drainmax=2+confirm+ltmax=40+ltpolice+ltfast"
 
 func init() {
 	registerRelayExtension(relayExtension{
 		name: "solomon-cc",
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			v := fs.String("solomon-cc", solomonCCBuiltin, "Solomon's downlink controller setting (drain, confirm, "+
+			v := fs.String("solomon-cc", solomonCCBuiltin, "Solomon's downlink controller setting (drain, drainmax=K, confirm, "+
 				"ltmax=N, ltpolice, ltfast, '+'-separated), or off for shipped BBRv1 and losstol")
 			down := fs.Bool("down-losstol", true, "give a TCP-TERM session's bb1 grant the loss-tolerant downlink "+
 				"controller (-trm-cc losstol) instead of plain BBRv1")
