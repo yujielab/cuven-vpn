@@ -297,3 +297,54 @@ func TestFECSparseSwitch(t *testing.T) {
 		t.Fatal("a Solomon session with sparse repair")
 	}
 }
+
+// Sessions that share one set of counters (a relay's Rome sessions do) do not charge each other: while another
+// session sends large repairs into the shared counters, a slow flow's session keeps sending its sparse repairs, as
+// many as when it has counters of its own. (The budgets used to be charged with a difference of the shared
+// RepairBytes: the other session's bytes made the expected size outgrow the budget, for good.)
+func TestFECSparseSharedCounters(t *testing.T) {
+	run := func(shared bool) (repairs int) {
+		synctest.Test(t, func(t *testing.T) {
+			var common FECCounters
+			pipe := &sparsePipe{delay: 40 * time.Millisecond}
+			other := &sparsePipe{delay: 40 * time.Millisecond}
+			counters := func() *FECCounters {
+				if shared {
+					return &common
+				}
+				return nil
+			}
+			a := NewFECSession(pipe, nil, counters(), false)
+			b := NewFECSession(other, nil, counters(), false)
+			for _, s := range []*FECSession{a, b} {
+				s.SetLevelTable(RomeFECLevels)
+				s.SetSparseRepair(true)
+				s.SeedLoss(0.10)
+			}
+			small, big := make([]byte, 200), make([]byte, 1300)
+			for i := range 1500 { // 6 s: a at 250 packets a second, b sending four large packets between each
+				binary.BigEndian.PutUint32(small, uint32(i))
+				if !a.Send(small) {
+					t.Errorf("packet %d was not sent", i)
+				}
+				for range 4 {
+					b.Send(big)
+				}
+				time.Sleep(4 * time.Millisecond)
+			}
+			a.Close()
+			b.Close()
+			synctest.Wait()
+			repairs = pipe.repairs
+		})
+		return repairs
+	}
+	alone, shared := run(false), run(true)
+	t.Logf("the slow flow's session sent %d repairs with counters of its own, %d with counters shared with a busy session", alone, shared)
+	if alone < 1000 {
+		t.Fatalf("only %d repairs for 1500 packets of a slow flow: the test needs sparse repair at work", alone)
+	}
+	if shared != alone {
+		t.Fatalf("%d repairs with shared counters, %d alone: another session's repairs changed this session's budget", shared, alone)
+	}
+}

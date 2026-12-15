@@ -1,6 +1,10 @@
 package cuventransport
 
-import "time"
+import (
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fec"
+)
 
 // Sparse real-time repair (Cuven Rome's udpfec, R21; SetSparseRepair). A slow flow (a call, a game: a few hundred
 // packets a second) gets little from the level's schedule: at 16 sources to 2 repairs and 250 packets a second a
@@ -92,11 +96,12 @@ func (s *FECSession) sparseRepairLocked(now time.Duration, size int) {
 	if sp.tokens < expect || sp.earned < expect {
 		return // over a budget: the level's schedule carries on
 	}
-	before := s.counters.RepairBytes.Load()
 	if n := s.enc.ForceBurst(1); n > 0 {
-		s.repairsLocked(n)
-		if sent := int(s.counters.RepairBytes.Load() - before); sent > 0 {
-			sp.lastSize = sent
+		// What this call sent, not a difference of the counters: a relay's Rome sessions share one set of
+		// counters, and another session's repairs in between were charged here; the expected size then grew past
+		// what the ratio's budget can ever hold, and the session sent no sparse repair again.
+		if sent := s.repairsLocked(n); sent > 0 {
+			sp.lastSize = min(sent, fec.MaxRepair) // one repair's size at most, whatever was owed besides
 			sp.tokens -= float64(sent)
 			sp.earned -= float64(sent)
 			sp.active = true
