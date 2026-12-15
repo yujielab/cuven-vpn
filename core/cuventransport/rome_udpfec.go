@@ -375,7 +375,7 @@ func (g *RomeFECGate) sampleFloor(s losstol.FloorSample, now time.Time) (on bool
 			g.floorAbove = 0
 		}
 	}
-	held := !s.HoldEnd.IsZero() && now.Sub(s.HoldEnd) < romeFECHoldClear
+	held := s.HeldWithin(romeFECHoldClear, now)
 	if !g.on && g.floorAbove >= romeFECFloorRounds && !held {
 		g.on, g.floorBelow = true, time.Time{}
 		seed = s.Floor

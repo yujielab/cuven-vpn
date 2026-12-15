@@ -90,19 +90,19 @@ func TestRomeFECGateFloor(t *testing.T) {
 func TestRomeFECGatePoliceHold(t *testing.T) {
 	f := &fakeFloor{ok: true}
 	g, _ := floorGate(f)
-	f.s.HoldEnd = time.Now().Add(10 * time.Second) // a hold in force
+	f.s.HasHold, f.s.HoldAge = true, -10*time.Second // a hold in force
 	for range 20 {
 		f.round(0.02)
 		if g.On() {
 			t.Fatal("on during a police hold")
 		}
 	}
-	f.s.HoldEnd = time.Now().Add(-30 * time.Second) // ended 30 s ago
+	f.s.HoldAge = 30 * time.Second // ended 30 s ago
 	f.round(0.02)
 	if g.On() {
 		t.Fatal("on 30 s after a police hold")
 	}
-	f.s.HoldEnd = time.Now().Add(-81 * time.Second)
+	f.s.HoldAge = 81 * time.Second
 	f.round(0.02)
 	if !g.On() {
 		t.Fatal("off 81 s after the hold, at a floor of 2 % for many rounds")

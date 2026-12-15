@@ -1,18 +1,24 @@
 package losstol
 
 import (
-	"math"
 	"sync/atomic"
 	"time"
 )
 
 // FloorSample is what a loss-tolerant sender has learned about its path's random loss, for a reader outside the
-// connection's run loop (R21 loss-2a: Rome's udpfec gate).
+// connection's run loop (R21 loss-2a: Rome's udpfec gate; loss-4: tail repair).
 //
 // Floor is the raw floor: AmbientLoss is 0 under DetectFloor (0.5 %), where the sender does not compensate, but a
 // path losing 0.3 % still wants loss repair. Rounds counts the rounds the sender has finished, so a reader can tell
-// one round's floor from the next. HoldEnd is when the latest policer hold ends or ended (zero: never held): under
-// a hold the floor is not the path's random loss but what a token bucket drops of the sender's own excess.
+// one round's floor from the next.
+//
+// The policer hold: under a hold, and for a while after, the floor is not the path's random loss but what a token
+// bucket drops of the sender's own excess. HasHold says the sender has held at least once; HoldAge is how long
+// before the sample's round ended the latest hold ended (negative: it still runs), measured in the sender's own
+// clock. That clock is the connection's (quic-go's monotonic time), which on Darwin stops while the device
+// sleeps, so its instants must not be compared with time.Now(): only the difference leaves the sender (the R21
+// review's G3-1: the hold's end was published as a wall instant, and after enough sleep a hold never held).
+// At is time.Now() when the sample was published, with its monotonic reading, for the time since.
 //
 // Learned counts the rounds the floor was learned from. A sender that cannot learn has a floor of 0 whatever the
 // path loses: one that is app-limited in STARTUP (a low-rate real-time flow never leaves it), or whose every round
@@ -21,7 +27,22 @@ type FloorSample struct {
 	Floor   float64
 	Rounds  uint64
 	Learned uint64
-	HoldEnd time.Time
+	HasHold bool
+	HoldAge time.Duration
+	At      time.Time
+}
+
+// HeldWithin reports whether a policer hold is running at now or ended less than clear before it. now and At
+// must both come from time.Now(); a zero At (a sample made by hand) counts as published at now.
+func (s FloorSample) HeldWithin(clear time.Duration, now time.Time) bool {
+	if !s.HasHold {
+		return false
+	}
+	age := s.HoldAge
+	if !s.At.IsZero() {
+		age += now.Sub(s.At)
+	}
+	return age < clear
 }
 
 // FloorSource is a sender that publishes its FloorSample; safe for concurrent use.
@@ -34,9 +55,9 @@ var (
 
 // floorPub is the published sample: written at each round's end on the run loop, read from anywhere.
 type floorPub struct {
-	floor, rounds, learned atomic.Uint64
-	holdEnd                atomic.Int64 // Unix nanoseconds; 0: never held
-	notify                 atomic.Pointer[func(FloorSample)]
+	snap            atomic.Pointer[FloorSample]
+	rounds, learned uint64 // the run loop's
+	notify          atomic.Pointer[func(FloorSample)]
 }
 
 // FloorNotifier is a sender that calls fn with its FloorSample at the end of each of its rounds, on the
@@ -63,26 +84,28 @@ func (p *floorPub) setNotify(fn func(FloorSample)) {
 	p.notify.Store(&fn)
 }
 
-func (p *floorPub) publish(floor float64, learned bool, holdEnd time.Time) {
+// publish is called at a round's end: now is the sender's clock at that moment and holdEnd, in the same clock,
+// when its latest hold ends or ended (zero: never held).
+func (p *floorPub) publish(floor float64, learned bool, holdEnd, now time.Time) {
 	if learned {
-		p.learned.Add(1)
+		p.learned++
 	}
-	p.floor.Store(math.Float64bits(floor))
+	p.rounds++
+	s := &FloorSample{Floor: floor, Rounds: p.rounds, Learned: p.learned, At: time.Now()}
 	if !holdEnd.IsZero() {
-		p.holdEnd.Store(holdEnd.UnixNano())
+		s.HasHold, s.HoldAge = true, now.Sub(holdEnd)
 	}
-	p.rounds.Add(1)
+	p.snap.Store(s)
 	if fn := p.notify.Load(); fn != nil {
-		(*fn)(p.sample())
+		(*fn)(*s)
 	}
 }
 
 func (p *floorPub) sample() FloorSample {
-	s := FloorSample{Floor: math.Float64frombits(p.floor.Load()), Rounds: p.rounds.Load(), Learned: p.learned.Load()}
-	if ns := p.holdEnd.Load(); ns != 0 {
-		s.HoldEnd = time.Unix(0, ns)
+	if s := p.snap.Load(); s != nil {
+		return *s
 	}
-	return s
+	return FloorSample{}
 }
 
 // RawFloor is b's learned floor, its round count and its latest policer hold.

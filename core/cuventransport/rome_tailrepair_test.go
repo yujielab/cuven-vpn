@@ -25,9 +25,9 @@ func TestRomeTailRate(t *testing.T) {
 		{"1 % loss", losstol.FloorSample{Floor: 0.01, Rounds: 50, Learned: 50}, 0.02},
 		{"5 % loss", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50}, 0.1},
 		{"the cap", losstol.FloorSample{Floor: 0.3, Rounds: 50, Learned: 50}, 0.2},
-		{"in a hold", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HoldEnd: now.Add(20 * time.Second)}, 0},
-		{"a hold just over", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HoldEnd: now.Add(-time.Second)}, 0},
-		{"a hold long over", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HoldEnd: now.Add(-romeFECHoldClear - time.Second)}, 0.1},
+		{"in a hold", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HasHold: true, HoldAge: -20 * time.Second}, 0},
+		{"a hold just over", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HasHold: true, HoldAge: time.Second}, 0},
+		{"a hold long over", losstol.FloorSample{Floor: 0.05, Rounds: 50, Learned: 50, HasHold: true, HoldAge: romeFECHoldClear + time.Second}, 0.1},
 	} {
 		if got := romeTailRate(tc.s, now); got != tc.want {
 			t.Errorf("%s: rate %v, want %v", tc.name, got, tc.want)
@@ -64,7 +64,11 @@ func TestRomeTailBind(t *testing.T) {
 		t.Fatalf("after the bind: rates %v, notified %v", c.rates, s.fn != nil)
 	}
 	round := func(floor float64, learned uint64, holdEnd time.Time) float64 {
-		s.fn(losstol.FloorSample{Floor: floor, Rounds: 1, Learned: learned, HoldEnd: holdEnd})
+		sample := losstol.FloorSample{Floor: floor, Rounds: 1, Learned: learned}
+		if !holdEnd.IsZero() {
+			sample.HasHold, sample.HoldAge = true, now.Sub(holdEnd)
+		}
+		s.fn(sample)
 		return c.last()
 	}
 	if r := round(0, 10, time.Time{}); r != 0 || len(c.rates) != 1 {
