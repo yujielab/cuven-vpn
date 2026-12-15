@@ -1,6 +1,8 @@
 package cuventransport
 
 import (
+	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -122,6 +124,38 @@ func (g *GatedMeter) Reliable(now time.Time, stats func() GatedStats) bool {
 	}
 	g.at, g.offered = now, 0
 	return g.lossy && g.backlogged
+}
+
+// Loss is the smoothed loss of the connection's packets (0 before the first sample).
+func (g *GatedMeter) Loss() float64 {
+	if g == nil {
+		return 0
+	}
+	return g.loss
+}
+
+// GatedState is a writer's gate as the session's other senders read it: loss repair and flow-start copies stop
+// while the session's data rides the stream (QUIC recovers its loss, so a repair or a copy there is spent bytes
+// and a second lane's shape for nothing). The zero value is an open gate.
+type GatedState struct {
+	on   atomic.Bool
+	loss atomic.Uint64 // math.Float64bits
+}
+
+// Set records the writer's lane and its meter's loss.
+func (s *GatedState) Set(on bool, loss float64) {
+	if s.on.Load() != on {
+		s.on.Store(on)
+	}
+	s.loss.Store(math.Float64bits(loss))
+}
+
+// On reports whether data rides the stream now.
+func (s *GatedState) On() bool { return s.on.Load() }
+
+// Paused is FECSession.SetRepairGate's function: On, and the loss the gate measured.
+func (s *GatedState) Paused() (bool, float64) {
+	return s.on.Load(), math.Float64frombits(s.loss.Load())
 }
 
 // State reports the two conditions (tests and diagnostics).
