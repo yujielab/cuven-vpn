@@ -100,3 +100,93 @@ func TestCuvenRepeat(t *testing.T) {
 		}
 	}
 }
+
+// Cuven: patch 38, SetRepeatWhole. However many frames carry the stream's start, the stream queues SetRepeatCopies
+// copies in all: each is one frame from offset 0 with the bytes below the offset sent by then, so a frame popped
+// after the first copy is in the second, and nothing is queued after the last.
+func TestCuvenRepeatWhole(t *testing.T) {
+	s, _ := newDeferStream(t)
+	sender := &repeatSender{}
+	s.sender = sender
+	s.SetRepeat(25, func() time.Duration { return 30 * time.Millisecond }, 0)
+	s.SetRepeatCopies(2)
+	s.SetRepeatWhole(true)
+	go func() { _, _ = s.Write(bytes.Repeat([]byte{7}, 40)) }()
+	pop := func(size protocol.ByteCount) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if f, _, _ := s.popStreamFrame(size, protocol.Version1); f.Frame != nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no frame")
+			}
+		}
+	}
+	copyFrame := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			s.mutex.Lock()
+			n := len(s.repeatQueue)
+			s.mutex.Unlock()
+			if n > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no copy was queued")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		rep, more := s.popRetransmissionFrame(100, protocol.Version1)
+		if rep.Frame == nil || more || rep.Frame.Offset != 0 || !bytes.Equal(rep.Frame.Data, bytes.Repeat([]byte{7}, want)) || rep.Frame.Fin {
+			t.Fatalf("copy %+v (more %v), want the first %d bytes in one frame", rep.Frame, more, want)
+		}
+		if _, ok := rep.Handler.(sendStreamRepeatHandler); !ok {
+			t.Fatalf("copy handler %T", rep.Handler)
+		}
+	}
+	pop(12) // two frames before the first copy
+	pop(12)
+	s.mutex.Lock()
+	sent := len(s.repeatStart)
+	s.mutex.Unlock()
+	if sent == 0 || sent >= 25 {
+		t.Fatalf("%d bytes of the start in two small frames", sent)
+	}
+	copyFrame(sent)
+	pop(100) // the rest, after the first copy: the second copy holds everything below the offset
+	copyFrame(25)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(s.repeatQueue); n != 0 || sender.retransmit.Load() != 2 {
+		t.Fatalf("%d more copies queued, %d wake-ups: want 2 copies in all", n, sender.retransmit.Load())
+	}
+
+	// A copy is one frame in one packet: with room for part of it, that part is sent and the rest is not.
+	s, _ = newDeferStream(t)
+	s.sender = &repeatSender{}
+	s.SetRepeat(25, func() time.Duration { return time.Millisecond }, 0)
+	s.SetRepeatWhole(true)
+	go func() { _, _ = s.Write(bytes.Repeat([]byte{7}, 40)) }()
+	pop(100)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.mutex.Lock()
+		n := len(s.repeatQueue)
+		s.mutex.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no copy was queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	before := RepeatCopiesSent.Load()
+	rep, more := s.popRetransmissionFrame(15, protocol.Version1)
+	if rep.Frame == nil || more || rep.Frame.Offset != 0 || rep.Frame.DataLen() == 0 || rep.Frame.DataLen() >= 25 ||
+		rep.Frame.Length(protocol.Version1) > 15 || len(s.repeatQueue) != 0 || RepeatCopiesSent.Load() != before+1 {
+		t.Fatalf("copy %+v (more %v, %d queued): want one frame within 15 bytes and nothing left", rep.Frame, more, len(s.repeatQueue))
+	}
+}

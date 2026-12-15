@@ -64,8 +64,8 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
   backlog of up to 512 KiB (2 MiB per session) and drops the oldest beyond it (R20, unit-tested, not lab-measured).
 - Flows on carrier Q are scheduled interactive first on both ends (`sched`, core/rome/sched; R20). In-process
   emulation only: a 256 KiB object beside four bulk flows, about 640 → 210–320 ms. Not lab-measured.
-- A new TCP flow's first 1200 B on carrier Q are sent twice more on a connection that declared a loss in the last
-  30 s (`flowcopy`, `flowcopy-relay`, core/rome/flowcopy; R21). Never in 0-RTT, never on a clean path. Unit and
+- A new TCP flow's start on carrier Q (its first 1200 B at most) is sent in at most two more packets each way on
+  a connection that declared a loss in the last 30 s (`flowcopy`, `flowcopy-relay`, core/rome/flowcopy; R21). Never in 0-RTT, never on a clean path. Unit and
   in-process tests only; the latency gain is Solomon's figure for the same mechanism, not a Rome measurement.
 
 ## Archived work

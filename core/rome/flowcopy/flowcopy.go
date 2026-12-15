@@ -1,7 +1,8 @@
 // Package flowcopy decides when a Cuven Rome TCP flow on carrier Q sends its start twice (loss-3 and latency-4,
-// phase 1): the first Below bytes of the flow's stream, each way, are sent Copies more times, each a spacing after
-// the one before (quic-go patch 38, SetRepeat), so a lost first packet costs the spacing instead of a
-// loss-detection round trip or a probe timeout. Cuven Solomon's TCP 加速 does the same under its dup grant
+// phase 1): the flow's stream, each way, sends at most Copies more packets, each a spacing after the one before
+// and each one frame holding the stream's first bytes sent by then, Below at most (quic-go patch 38, SetRepeat
+// with SetRepeatWhole), so a lost first packet costs the spacing instead of a loss-detection round trip or a probe
+// timeout. Cuven Solomon's TCP 加速 does the same under its dup grant
 // (cuventransport.TCPTermRepeat; in process, 80 ms and 10 % loss, n=200: 135 → 94 ms to the first byte).
 //
 // A flow is armed only when both hold:
@@ -14,8 +15,8 @@
 // Patch 38's own rules still apply to each copy: none once every frame sent so far was acknowledged, none on a
 // reset or closed stream, none when the connection sent more than Busy bytes since the first copy.
 //
-// The tell: on a path that is losing packets, one or two more packets near the size of a flow's first packet,
-// 8 to 15 ms after it, in each direction. Nothing on a clean path.
+// The tell: on a path that is losing packets, at most Copies more packets per flow in each direction, 8 to 15 ms
+// apart after the flow's first packet and no larger than its first Below bytes. Nothing on a clean path.
 package flowcopy
 
 import (
@@ -27,7 +28,7 @@ import (
 const (
 	// Below is how much of a flow's start is copied: one packet's worth.
 	Below = 1200
-	// Copies is how many copies each of those bytes gets.
+	// Copies is how many copy packets a flow sends each way, at most.
 	Copies = 2
 	// Busy skips a copy when the connection sent more than this since the first copy (about 6 full packets).
 	Busy = 8 << 10

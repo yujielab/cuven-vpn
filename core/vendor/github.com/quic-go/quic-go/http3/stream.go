@@ -623,6 +623,9 @@ func (s *RequestStream) SetRepeat(below int, spacing func() time.Duration, busy 
 // Cuven: patch 38. SetRepeatCopies is [quic.SendStream.SetRepeatCopies] on the request stream.
 func (s *RequestStream) SetRepeatCopies(n int) { s.str.QUICStream().SetRepeatCopies(n) }
 
+// Cuven: patch 38. SetRepeatWhole is [quic.SendStream.SetRepeatWhole] on the request stream.
+func (s *RequestStream) SetRepeatWhole(on bool) { s.str.QUICStream().SetRepeatWhole(on) }
+
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).
 //
 // It is only possible if HTTP Datagram support was enabled using [Transport.EnableDatagrams].
