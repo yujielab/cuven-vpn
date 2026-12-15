@@ -538,7 +538,9 @@ auto_extra_address() {
             [[ ${#fields[@]} -ge 4 ]] || continue
             addr=${fields[3]%/*}
             [[ ${addr,,} != "$primary" ]] || continue
-            valid_ip "$addr" && dialable_ip "$addr" || continue
+            if ! valid_ip "$addr" || ! dialable_ip "$addr"; then
+                continue
+            fi
             printf '%s\n' "$addr"
             return 0
         done < <(ip -o "$family" addr show scope global 2>/dev/null || true)
