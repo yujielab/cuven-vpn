@@ -189,7 +189,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 35 | `TransportParameters.DatagramPad`: a reserved parameter exactly as long as max_datagram_frame_size where the ClientHello tap gave NoDatagrams (never the grease's identifier), so marked and unmarked handshakes are the same size (tlab: AUC 0.67–0.74 → 0.54) | hs, edge (Hook) | landed |
 | 36 | BBRv1 with options (`congestion.BBRv1With(BBROptions)`: patch 29's PROBE_RTT gain, `MinRTTConfirm`, the loss-tolerant options; Cuven Rome's romecc, `-rome-quic-cc losstol`) | rome (cc) | landed |
 | 37 | a ceiling on application-data PTO probe spacing (`Config.ProbeCeiling`, `ProbeCeilingWindow`, `Conn.SetProbeDemand`; Cuven Rome's recover-keep) | rome (recovery) | landed |
-| 38 | a delayed copy of a stream's first bytes (`SendStream.SetRepeat`, `SetRepeatCopies`: again after a spacing, n times, skipped when acknowledged or the connection is busy; Cuven Solomon's TCP-TERM flow-start copy under `dup`) | solomon (connect) | landed |
+| 38 | a delayed copy of a stream's first bytes (`SendStream.SetRepeat`, `SetRepeatCopies`: again after a spacing, n times, skipped when acknowledged or the connection is busy; `SetRepeatWhole`, R21: at most n copy frames per stream, each the first bytes sent so far in one frame; Cuven Solomon's TCP-TERM flow-start copy under `dup`, Cuven Rome's `flowcopy`) | solomon (connect), rome (R21 flowcopy) | landed |
 | 39 | — | — | free |
 | 40 | tail duplication (`Conn.SetTailDuplication`: when the send loop runs out of data, outstanding stream data is sent once more within a token budget; a copied pair one of whose packets is lost while the other is acknowledged is no loss event for an installed controller and queues nothing again; Cuven Rome's `tail-repair`) | rome (loss) | landed |
 | 41 | a 1500-byte path MTU (`Config.MaxPacketSize` up to 1472, `SetMaxReceivePacketSize`, ceiling-first `Config.FastPMTUD`; Cuven Rome's pmtu1500) | rome (goodput) | landed |
@@ -208,7 +208,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 56 | kept writes (`SendStream.WriteKept`, `http3.Stream.WriteKept`: STREAM frames hold slices of the written buffer, which the caller never changes again, instead of copies; Cuven Rome's keptwrite-relay) | rome (cpu2) | landed |
 | 57 | a request stream's send priority (`http3.RequestStream.SetPriority`: the client side of what `http3.Stream` already exposes; local scheduling, nothing on the wire; Cuven Rome's sched, `core/rome/sched`; and `http3.Stream.WaitReadableQUIC`, a wait that reads no read-ahead state, for the relay's inline uplink) | rome (r20 sched) | landed |
 | 58 | the reactive probe (`Config.ProbeOnHeard`, `Conn.SetProbeOnHeard`, `Conn.ProbeNow`: one application-data probe at once when a 1-RTT packet is heard while PTOs run, or on the application's path event; one extra packet per event, at most one per PTO interval; the PTO timer's expiries and their probes are upstream's); built in: client carriers, and the relay's authorized Solomon sessions (`-quic-probe-heard`) | Solomon R20 outage recovery | landed |
-| 59–99 | — | — | free |
+| 59 | — | — | free |
+| 60 | queueing without waking the sender (`Stream.QueueDeferred`, `Stream.RaiseReceiveWindowQueued`, `http3.RequestStream.SetDeferRequestHeader`: deferred bytes and a window raise join the next packet the connection sends instead of causing one; Cuven Solomon's `spec-shape`, the speculative stream's HEADERS in the flight's second datagram) | solomon (R21 opening shape) | landed |
+| 61–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
