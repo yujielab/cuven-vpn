@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"html"
 	"io/fs"
@@ -27,20 +28,33 @@ import (
 // decoySiteMaxSeed bounds the seed's entropy; 32 bytes is what the installer writes.
 const decoySiteMaxSeed = 64
 
-// Decoy-site generator versions. The first byte of the seed is the version byte (decoySiteVersionByte): it names
-// the generator so an operator's site is reproducible and a newer default never silently rewrites a deployed one.
-//   - v1 is the DESIGN19 PROBE-2 generator (10 fixed sentence templates; fixed title/opener/404 phrases; a fixed
-//     class="posts"). Kept for reproducibility of installs seeded before v2.
-//   - v2 assembles every sentence, title, heading and 404 line from independent word pools with no fixed multi-word
-//     run, and carries no fleet-wide class, so no 4-word phrase, markup class/id or 404 sentence recurs across the
-//     fleet (decoy_site_v2_test.go measures this over 10k seeds). New installs seed v2.
-//
-// A legacy seed file (32 bytes, no version byte) is read as v1 by loadDecoySite, which prepends decoySiteV1 in
-// memory without rewriting the file, so the deployed site and its page dates stay put.
+// Decoy-site generator versions. A v2 seed is EXACTLY decoySiteV2Len (33) bytes: a leading version byte decoySiteV2
+// (0x02) then 32 entropy bytes — the form the installer and loadDecoySite write for a new install. Every other seed
+// (a legacy 32-byte seed file, or any 16..decoySiteMaxSeed-byte seed) is read as the v1 generator, keyed on the
+// WHOLE seed exactly as before, so a deployed v1 site and its page dates stay put and a short seed still starts. A
+// newer default therefore never silently rewrites a deployed v1 site, and the strict form means no legacy seed is
+// mistaken for v2 (whatever its first byte happens to be).
+//   - v1 (DESIGN19 PROBE-2): 10 fixed sentence templates, fixed title/opener/404 phrases, a fixed class="posts".
+//   - v2: every sentence, title, heading and 404 line assembled from independent ≤2-word pools, no fleet-wide class
+//     or id, so no 4-word phrase, markup token or 404 line recurs across the fleet (decoy_site_v2_test.go, 10k seeds).
 const (
-	decoySiteV1 = 1
-	decoySiteV2 = 2
+	decoySiteV1      = 1  // an explicit v1 marker for tests; the generator reads any non-v2 seed as v1 regardless
+	decoySiteV2      = 2  // the version byte that marks a v2 seed
+	decoySiteV2Len   = 33 // a v2 seed is exactly this long: the version byte plus 32 entropy bytes
+	decoySiteMinSeed = 16
 )
+
+// isV2Seed reports whether seed is the exact v2 form (decoySiteV2Len bytes whose first byte is decoySiteV2). Every
+// other seed is read as legacy v1.
+func isV2Seed(seed []byte) bool { return len(seed) == decoySiteV2Len && seed[0] == decoySiteV2 }
+
+// V2Seed builds a deterministic generator-v2 seed from s: the version byte decoySiteV2 then sha256(s)[:32], the
+// exact 33-byte v2 form. The tell lab and its tests use it so they serve the v2 site the fleet serves, pinned to an
+// explicit version byte rather than relying on s's first byte.
+func V2Seed(s string) []byte {
+	h := sha256.Sum256([]byte(s))
+	return append([]byte{decoySiteV2}, h[:]...)
+}
 
 // GeneratedSite is a decoy website generated from a seed: its files, and the body of its 404 page.
 type GeneratedSite struct {
@@ -48,25 +62,30 @@ type GeneratedSite struct {
 	NotFound []byte
 }
 
-// GenerateDecoySite builds the site for seed. seed[0] is the version byte (decoySiteV1/decoySiteV2) and seed[1:] is
-// the entropy. built is the site's newest modification time (the installer's seed file time); the files' times
-// spread back from it. The same seed and time always give the same site.
+// GenerateDecoySite builds the site for seed. A v2 seed (isV2Seed) selects generator v2 and keys it on the 32 bytes
+// after the version byte; any other seed selects v1 and keys it on the whole seed (16..decoySiteMaxSeed bytes).
+// built is the site's newest modification time (the installer's seed file time); the files' times spread back from
+// it. The same seed and time always give the same site.
 func GenerateDecoySite(seed []byte, built time.Time) (*GeneratedSite, error) {
-	if len(seed) < 1+16 || len(seed) > 1+decoySiteMaxSeed {
-		return nil, fmt.Errorf("decoy site seed must be a version byte and %d to %d entropy bytes", 16, decoySiteMaxSeed)
+	v2 := isV2Seed(seed)
+	entropy := seed
+	if v2 {
+		entropy = seed[1:] // the version byte is not key material
 	}
-	version, entropy := int(seed[0]), seed[1:]
+	if len(entropy) < decoySiteMinSeed || len(entropy) > decoySiteMaxSeed {
+		return nil, fmt.Errorf("decoy site seed must be %d to %d bytes (or a %d-byte v2 seed starting 0x%02x)",
+			decoySiteMinSeed, decoySiteMaxSeed, decoySiteV2Len, decoySiteV2)
+	}
 	var key [32]byte
 	copy(key[:], entropy)
 	for i := 32; i < len(entropy); i++ {
 		key[i%32] ^= entropy[i]
 	}
 	g := &siteGen{r: rand.New(rand.NewChaCha8(key)), files: fstest.MapFS{}, built: built.Truncate(time.Second)}
-	switch version {
-	case decoySiteV1:
-		g.buildV1()
-	default: // v2 is the current default; an unknown future version falls forward to the newest generator.
+	if v2 {
 		g.buildV2()
+	} else {
+		g.buildV1()
 	}
 	return &GeneratedSite{FS: g.files, NotFound: g.notFound}, nil
 }

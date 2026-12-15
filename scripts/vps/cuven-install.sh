@@ -2352,7 +2352,11 @@ write_unit() {
         # own 404 page, instead of an empty site. The seed is made once and kept.
         if relay_has_flag decoy-site-seed; then
             if [[ ! -s $SITE_SEED ]]; then
-                od -An -tx1 -N32 /dev/urandom | tr -d ' \n' | write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
+                # A 33-byte generator-v2 seed: the version byte 02 then 32 random bytes (66 hex). The relay reads
+                # exactly this form as v2; a pre-existing 32-byte seed stays as it is (read as legacy v1), so a
+                # deployed site is unchanged.
+                { printf '02'; od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; } |
+                    write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
                     die "could not create $SITE_SEED"
             fi
             arguments+=" -decoy-site-seed /etc/cuven/site-seed"

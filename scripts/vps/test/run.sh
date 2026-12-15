@@ -1607,6 +1607,10 @@ test_fingerprint_advice() {
     expect_no_grep 'no decoy site: every request' "$env/err"
     expect_grep ' -decoy-site-seed /etc/cuven/site-seed( |$)' "$root/etc/systemd/system/cuven-relay.service"
     [[ -s $root/etc/cuven/site-seed ]] || fail "no site seed"
+    # G1-1: a new install writes a 33-byte generator-v2 seed — the version byte 02 then 32 random bytes, 66 hex
+    # characters — so a deployed relay serves decoy v2, not v1.
+    grep -Eq '^02[0-9a-f]{64}$' "$root/etc/cuven/site-seed" ||
+        fail "site seed is not the 66-hex v2 form (02 + 32 bytes): $(cat "$root/etc/cuven/site-seed")"
     expect_grep '^default_site=1$' "$root/etc/cuven/cuven.conf"
     new_env fp-advice
     expect_status 0 install_cuven --help
