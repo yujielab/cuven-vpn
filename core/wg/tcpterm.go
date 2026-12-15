@@ -387,7 +387,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
-	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; off by default)
+	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; built in)
 	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		if tcpTermEarlyWindow.Load() {
@@ -395,6 +395,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		}
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
 		if spec != nil && !spec.track(stream) {
 			// Refused between the check and the open: the flow is reset like the other speculative ones.
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -439,6 +440,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		t.opened(key)
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
@@ -556,6 +558,8 @@ type termConn struct {
 	awaitErr  error
 	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
 	sent func()
+	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
+	active func()
 }
 
 func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
@@ -571,6 +575,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 			return 0, c.awaitErr
 		}
 	}
+	if c.active != nil {
+		c.active() // throttle_fast.go: a download arms the throttle controller's window
+	}
 	n, err := c.stream.Read(b)
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
@@ -581,6 +588,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 func (c *termConn) Write(b []byte) (int, error) {
 	if c.sent != nil {
 		c.sent() // outage_recover.go: term-watch
+	}
+	if c.active != nil {
+		c.active() // throttle_fast.go
 	}
 	return c.stream.Write(b)
 }
