@@ -1,21 +1,10 @@
 import SwiftUI
 import UserNotifications
 
-/// 设置 (APP.md): the choices that hold for the whole tunnel, in a few rows. Panels language
-/// (refs R1–R7, VISUAL11 §3.3). Cuven Solomon and Cuven Rome each have their own page (`ProtocolSettingsView`),
-/// so what one protocol needs never touches the other.
-///
-/// 1. 连接: 协议 (a 2-in-1 code only: 使用 Cuven Solomon / Cuven Rome), the links to the pages of the code's
-///    own protocols, 始终开启, 允许访问局域网设备. DNS, 防止应用绕过 VPN and 自动连接 have no row; each one
-///    appears while its value is not the default, so a setting that is on is never hidden.
-/// 2. 通用: 追踪器拦截, 例外网络, 通知, 外观.
-/// 3. 关于: 诊断, 隐私说明, 开源许可, 版本.
-///
-/// The VPN rows edit the draft, which the floating bar saves exactly as before (SaveBar.swift):
-/// a forced switch shows as such while the draft value stays untouched, and a modified row carries
-/// the changed dot. Rows stay visible while editing is locked: one banner under the header says why,
-/// and the rows show a small lock instead of repeating it. Long explanations live behind ⓘ.
-struct SettingsView: View {
+/// 「其它」 (APP.md 「What the app must be」): the last part of the one screen, as folded rows that open in place:
+/// 服务器 (scan, delete), 例外网络, 通知, 高级 (始终开启, 局域网, 自动连接, DNS, 防止应用绕过 VPN, 追踪器拦截, 外观)
+/// and 关于 (隐私说明, 诊断, 开源许可, 版本). The VPN rows edit the draft, which the floating bar saves as before.
+struct OtherSection: View {
     @EnvironmentObject private var vpn: VPNController
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,30 +14,93 @@ struct SettingsView: View {
 
     @State private var selectionHaptics = 0
 
+    @State private var confirmsDeletion = false
+
     var body: some View {
-        PanelPage("设置", eyebrow: eyebrow, description: "改完后点「保存设置」。", level: .root) {
-            banners
-        } content: {
-            connectionSection
-            generalSection
-            aboutSection
+        PanelSection("其它") {
+            PanelCard {
+                FoldedGroup("服务器", value: vpn.server.map { redaction.serverName($0.displayName) }) {
+                    serverRows
+                }
+                exemptionsRow
+                notificationsRow
+                FoldedGroup("高级") {
+                    alwaysOnRow
+                    allowLANRow
+                    autoConnectRow
+                    dnsRow
+                    bypassRow
+                    if CoreFeatures.trackerShield {
+                        TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
+                                         experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
+                    }
+                    appearanceRow
+                }
+                FoldedGroup("关于") {
+                    PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
+                    PanelLinkRow("诊断", description: "检查问题、安全组件和模型", route: SettingsRoute.diagnostics)
+                    PanelLinkRow("开源许可", route: SettingsRoute.licenses)
+                    PanelRow(PanelRowText(title: "版本")) {
+                        PanelValueText(Self.versionText)
+                            .textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
         }
-        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: bannerKeys)
         .sensoryFeedback(.selection, trigger: selectionHaptics)
-        .navigationDestination(for: SettingsRoute.self) { route in
-            destination(route)
+    }
+
+    // MARK: 服务器
+
+    @ViewBuilder
+    private var serverRows: some View {
+        PanelButtonRow(vpn.server == nil ? "扫描二维码" : "扫描新的二维码", chevron: .push) {
+            router.scan(.primary)
         }
-        .navigationDestination(for: NotificationSettingsRoute.self) { _ in
-            NotificationSettingsView()
+        .disabled(!vpn.canEdit)
+        if vpn.server != nil {
+            Button(role: .destructive) {
+                confirmsDeletion = true
+            } label: {
+                PanelRow(PanelRowText(title: "删除服务器", description: "移除 VPN 配置和全部密钥"))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(CuvenColor.criticalText)
+            .disabled(!vpn.canDelete)
+            .accessibilityHint(vpn.deleteBlockReason ?? "")
+            .confirmationDialog("删除服务器？", isPresented: $confirmsDeletion, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    Task { await vpn.deleteConfiguration() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("无法撤销。之后再扫描同一个多设备二维码，会占用一个新的设备名额。")
+            }
+        }
+    }
+
+    private var appearanceRow: some View {
+        PanelMenuRow("外观", value: appearance.title) {
+            ForEach(AppAppearance.allCases, id: \.self) { value in
+                Toggle(isOn: Binding(
+                    get: { appearance == value },
+                    set: { isOn in
+                        guard isOn, appearance != value else { return }
+                        appearance = value
+                        selectionHaptics += 1
+                    }
+                )) {
+                    Text(value.title)
+                    if value == .system {
+                        Text("跟随 iOS")
+                    }
+                }
+            }
         }
     }
 
     // MARK: State
-
-    /// The server's name: whose settings these are, or the page's name before a scan.
-    private var eyebrow: String {
-        vpn.server.map { redaction.serverName($0.displayName) } ?? "设置"
-    }
 
     /// How the VPN rows' controls behave now.
     private var lock: PanelRowLock { vpn.settingsRowLock }
@@ -63,101 +115,12 @@ struct SettingsView: View {
 
     private func changed(_ field: SettingsField) -> Bool { changes.contains(field) }
 
-    // MARK: Banners
-
-    private var bannerKeys: [String] {
-        [vpn.editBlockReason ?? "", vpn.loaded && vpn.server == nil ? "noServer" : "", vpn.error ?? ""]
-    }
-
-    @ViewBuilder
-    private var banners: some View {
-        if let reason = vpn.editBlockReason {
-            let (title, text) = Self.splitFirstSentence(reason)
-            PanelBanner(text, title: title, glyph: persistentLock ? .symbol("lock.fill") : .progress)
-                .transition(.opacity)
-        }
-        if vpn.loaded && vpn.server == nil {
-            PanelBanner("在主屏幕扫描二维码后，才能改这些设置。", title: "还没有服务器", glyph: .symbol("qrcode"))
-                .transition(.opacity)
-        }
-        if let error = vpn.error {
-            PanelStrip(error, tone: .critical)
-                .transition(.opacity)
-        }
-    }
-
     /// 「连接期间不能修改。先断开连接；…」 → a title and the rest; a single sentence stays text.
     static func splitFirstSentence(_ text: String) -> (title: String?, text: String) {
         guard let end = text.firstIndex(of: "。") else { return (nil, text) }
         let rest = text[text.index(after: end)...].trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty else { return (nil, text) }
         return (String(text[..<end]), rest)
-    }
-
-    // MARK: 1. 连接
-
-    private var connectionSection: some View {
-        PanelSection("连接") {
-            PanelCard {
-                if vpn.server?.hasBothProtocols == true {
-                    protocolRow
-                }
-                if let server = vpn.server {
-                    if server.carriesSolomon { protocolLink(solomon: true) }
-                    if server.rome != nil { protocolLink(solomon: false) }
-                }
-                alwaysOnRow
-                allowLANRow
-                if showsAutoConnect { autoConnectRow }
-                if showsDNS { dnsRow }
-                if showsBypass { bypassRow }
-            }
-        }
-    }
-
-    /// 「Cuven Solomon ›」 with the mode in use; the dot shows an unsaved change on its page.
-    private func protocolLink(solomon: Bool) -> some View {
-        let settings = solomon ? vpn.solomonSettings : vpn.romeSettings
-        let fields = SettingsField.page(solomon: solomon)
-        return PanelLinkRow(solomon ? "Cuven Solomon" : "Cuven Rome", value: ModeChoice(settings).title,
-                            route: solomon ? SettingsRoute.solomon : SettingsRoute.rome,
-                            changed: !changes.isDisjoint(with: fields))
-    }
-
-    private var protocolRow: some View {
-        let options = vpn.protocolOptions
-        let selected = vpn.protocolChoice
-        return PanelMenuRow(
-            "协议",
-            value: vpn.server == nil ? "—" : Self.protocolValue(selected),
-            // A 2-in-1 server switches protocol while connected, without a restart.
-            lock: vpn.canSwitchProtocol ? .none : lock,
-            changed: changed(.protocolChoice)
-        ) {
-            ForEach(options) { option in
-                Toggle(isOn: Binding(
-                    get: { option.choice == selected },
-                    set: { isOn in
-                        guard isOn, option.choice != selected else { return }
-                        vpn.selectProtocol(option.choice)
-                        selectionHaptics += 1
-                    }
-                )) {
-                    Text("使用 " + Self.protocolValue(option.choice))
-                    if let subtitle = Self.protocolSubtitle(option) {
-                        Text(subtitle)
-                    }
-                }
-                .disabled(!option.isEnabled || !(vpn.canEdit || vpn.canSwitchProtocol))
-            }
-            Section {
-                Button {
-                    router.open(.protocolPicker)
-                } label: {
-                    Label("协议说明", systemImage: "info.circle")
-                }
-            }
-        }
     }
 
     /// The row's value: the choice without its 「（推荐）」.
@@ -320,86 +283,12 @@ struct SettingsView: View {
                             route: NotificationSettingsRoute.notifications)
     }
 
-    // MARK: 2. 通用
-
-    private var generalSection: some View {
-        PanelSection("通用") {
-            PanelCard {
-                if CoreFeatures.trackerShield {
-                    TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
-                                     experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
-                }
-                exemptionsRow
-                notificationsRow
-                PanelMenuRow("外观", value: appearance.title) {
-                    ForEach(AppAppearance.allCases, id: \.self) { value in
-                        Toggle(isOn: Binding(
-                            get: { appearance == value },
-                            set: { isOn in
-                                guard isOn, appearance != value else { return }
-                                appearance = value
-                                selectionHaptics += 1
-                            }
-                        )) {
-                            Text(value.title)
-                            if value == .system {
-                                Text("跟随 iOS")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: 4. 关于
-
-    private var aboutSection: some View {
-        PanelSection("关于") {
-            PanelCard {
-                PanelLinkRow("诊断", description: "检查问题、安全组件和模型", route: SettingsRoute.diagnostics)
-                PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
-                PanelLinkRow("开源许可", route: SettingsRoute.licenses)
-                PanelRow(PanelRowText(title: "版本")) {
-                    PanelValueText(Self.versionText)
-                        .textSelection(.enabled)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
     /// 「{CFBundleShortVersionString} ({CFBundleVersion})」.
     /// 「0.2.1 (123) · 提交 1a2b3c4d5e6f」, as 诊断 shows it (`AppVersionText`).
     private static var versionText: String {
         AppVersionText.make(Bundle.main.infoDictionary)
     }
 
-    // MARK: Pushes
-
-    @ViewBuilder
-    private func destination(_ route: SettingsRoute) -> some View {
-        switch route {
-        case .diagnostics:
-            SecurityView()
-        case .protocolPicker:
-            ProtocolPickerView()
-        case .solomon:
-            ProtocolSettingsView(solomon: true)
-        case .rome:
-            ProtocolSettingsView(solomon: false)
-        case .exemptions:
-            ExemptionsView()
-        case .exemptionRules:
-            ExemptionRulesView()
-        case .privacy:
-            PrivacyView()
-        case .licenses:
-            LicensesView()
-        case .license(let module):
-            LicenseDetailView(module: module)
-        }
-    }
 }
 
 // MARK: - Draft values for the rows and the floating bar
