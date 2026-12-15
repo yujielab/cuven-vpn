@@ -9,8 +9,8 @@ import (
 // Stream arming (built in, on by default: a bug fix; lab kill-switch name "throttle-arm") and the fast throttle path
 // (EnableFastThrottle; built in, on by default since the R20 integration, lab kill-switch name "throttle-fast"). Its
 // thresholds come from n ≤ 2 lab runs and the final form has not been lab-run; its guard against random loss is
-// unit-tested (TestFastSignatureNotOnRandomLoss), and a signature only starts the 15 s TCP A/B, which keeps HTTP/3
-// when TCP is not clearly faster.
+// unit-tested (TestFastSignatureNotOnRandomLoss, TestFastSignature's one-burst cases), and a signature only starts
+// the fast path's 6 s TCP A/B (fastTrial), which returns to HTTP/3 unless TCP is clearly faster.
 //
 // Two things keep the measured-then-switch controller (carriers_throttle.go) from helping on a path whose UDP an ISP
 // polices to 1–2 Mbit/s while TCP passes:
@@ -20,8 +20,8 @@ import (
 //     a tunnel that carries only TCP arms no window and the controller never looks. EnableThrottleStreamArm makes a
 //     terminated connection's reads and writes arm the windows as a WireGuard data packet does.
 //  2. Once it looks, it needs the 60 s dwell after the carrier came up, two of three 10 s windows, a new source
-//     port, another 60 s dwell and a 15 s TCP A/B. EnableFastThrottle adds a second, much shorter path to the same
-//     A/B for the one case that is unambiguous: a policer signature.
+//     port, another 60 s dwell and a 15 s TCP A/B. EnableFastThrottle adds a second, much shorter path to a TCP A/B
+//     (fastTrial, 6 s) for the one case that is unambiguous: a policer signature.
 //
 // The signature, over the last fastHorizon of fastSlot samples of the QUIC connection's counters, in either
 // direction:
@@ -36,8 +36,9 @@ import (
 //   - no queue: the smoothed RTT is not inflated (below max(2·MinRTT, MinRTT + shapedDelay)): a policer drops
 //     without queueing, where a slow or bloated line fills its queue first (Flach et al., SIGCOMM 2016 §3).
 //
-// A second, shorter rule catches the plain case sooner: strongLoss (30 %) in each of the last strongSlots slots
-// (1.5 s), again without RTT inflation. In the lab a 1 or 2 Mbit/s policer under the relay's BBR download shows
+// A second rule catches the plain case at lower packet counts: strongLoss (30 %) in each of the last strongSlots
+// slots (1.5 s), loss of at least suspectLoss in the horizon's first third (so it is not one burst), again without
+// RTT inflation. In the lab a 1 or 2 Mbit/s policer under the relay's BBR download shows
 // about 50 % in every slot from the first; no random-loss path that still carries traffic comes near it.
 //
 // On a signature the controller goes straight to the TCP A/B (no source-port step: TCP cures a per-flow policer
@@ -46,7 +47,10 @@ import (
 // stays only if it carried trialGain times QUIC's rate, the verdict lives verdictBase and doubles, a network gets at
 // most one A/B per verdictBase (carrierMemory.startTrial), and the arbiter records the change. A relapse during a
 // probation and a verdict in force take the same shortcut. The signature only decides when the A/B starts; the
-// A/B decides whether TCP stays, so a false signature costs one short trial per verdictBase, never a wrong carrier.
+// A/B decides whether TCP stays, so a false signature costs one short trial per verdictBase, never a wrong carrier;
+// but the move to TCP resets TCP 加速's terminated connections (each lives on one carrier connection), which is why
+// both rules need loss across the whole horizon. A move that fails (the TCP dial fails) holds the fast path off on
+// that network (fastState.backoff).
 //
 // Not done, on purpose: resetting TCP 加速's terminated connections at the move (tcpTerm.reset from the supervisor)
 // so they need not crawl on the retired, throttled QUIC connection for retireDelay. Tried at 3d11b09 and measured
@@ -119,7 +123,14 @@ type fastState struct {
 	// baseline and pending carry a signature's QUIC rate into the A/B it starts.
 	baseline float64
 	pending  bool
+	// backoff holds the fast path off on backoffNet after a move to TCP that did not happen (the TCP dial failed).
+	backoff      time.Duration
+	backoffUntil time.Time
+	backoffNet   string
 }
+
+// fastMaxBackoff caps the fast path's hold-off after failed moves to TCP.
+const fastMaxBackoff = 10 * time.Minute
 
 // fastTraceHook, when set (a lab trace; nothing in this tree sets it), receives every sample and decision.
 var fastTraceHook func(event string, s fastSample, signature bool)
@@ -220,13 +231,23 @@ func (p fastParams) signature(ring []fastSample, h healthConfig) bool {
 	if last.minRTT <= 0 || last.srtt >= max(2*last.minRTT, last.minRTT+h.shapedDelay) {
 		return false
 	}
-	if n := p.strongSlots; n > 0 && len(ring) >= n {
+	if n := p.strongSlots; n > 0 && len(ring) >= n && p.horizon >= 3 && len(ring) >= p.horizon {
 		down, up := true, true
 		for _, s := range ring[len(ring)-n:] {
 			d, u := s.received+s.missing, s.sent
 			down = down && d >= p.strongPackets && float64(s.missing) >= p.strongLoss*float64(d)
 			up = up && u >= p.strongPackets && float64(s.lost) >= p.strongLoss*float64(u)
 		}
+		// Persistence: the loss must also reach back to the start of the horizon. One 1.5 s burst (Wi-Fi interference,
+		// a roam on the same gateway) is not a policer, and the move to TCP it would start resets TCP 加速's
+		// connections (review R20).
+		var fd, fdl, fu, ful uint64
+		for _, s := range ring[len(ring)-p.horizon : len(ring)-p.horizon+p.horizon/3] {
+			fd, fdl = fd+s.received+s.missing, fdl+s.missing
+			fu, ful = fu+s.sent, ful+s.lost
+		}
+		down = down && fdl > 0 && float64(fdl) >= h.suspectLoss*float64(fd)
+		up = up && ful > 0 && float64(ful) >= h.suspectLoss*float64(fu)
 		if down || up {
 			return true
 		}
@@ -280,6 +301,9 @@ func (m *carrierManager) fastRemedy(ctx context.Context, s *supervisor, ac *acti
 	t := &s.throttle
 	hint := m.currentHint()
 	network := hint.Key()
+	if s.fast.backoffNet == network && now.Before(s.fast.backoffUntil) {
+		return
+	}
 	memory := &m.caches.memory
 	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3 && s.upgradedOn == network
 	last, _ := memory.lastVerdict(s.upgradedOn)
@@ -309,7 +333,17 @@ func (m *carrierManager) fastRemedy(ctx context.Context, s *supervisor, ac *acti
 			fastTraceHook("remedy", fastSample{}, true)
 		}
 		if m.applyRemedy(ctx, s, ac, hint, k, now) || k.final() {
-			fastRemedies.Add(1)
+			if m.carrier() == CarrierTCP {
+				fastRemedies.Add(1)
+				s.fast.backoff = 0
+				return
+			}
+			// The move did not happen: the TCP dial failed without marking TCP unsupported (a reset, a timeout). Hold
+			// the fast path off on this network from switchDwell, doubling to fastMaxBackoff, so a failing TCP leg is
+			// not dialed again every fastDwell while a verdict lives (review R20: a SYN to the relay every 2 s for up to
+			// verdictMax is a tell, and each dial holds the supervisor).
+			s.fast.backoff = min(max(2*s.fast.backoff, m.health.switchDwell), fastMaxBackoff)
+			s.fast.backoffUntil, s.fast.backoffNet = time.Now().Add(s.fast.backoff), network
 			return
 		}
 	}

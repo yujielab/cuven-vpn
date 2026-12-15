@@ -118,8 +118,10 @@ The plan is RESUME-PLAN.md, in the same folder.
      no move to TCP in 120 s, n=10) has not been re-run with the fix.
    - A faster path to the TCP A/B on a policer signature (`wg.EnableFastThrottle`) is built in and on by default
      since the R20 integration (owner SGT 12/15; lab kill-switch name `throttle-fast`). Its guard against random loss
-     is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run. A signature only starts the 15 s
-     TCP A/B, which keeps HTTP/3 unless TCP is clearly faster.
+     is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run. A signature only starts the fast
+     path's 6 s TCP A/B, which returns to HTTP/3 unless TCP is clearly faster; the move to TCP resets TCP 加速's
+     connections, so both rules need loss across the whole 3 s horizon (one 1.5 s burst is not a signature), and a
+     move whose TCP dial fails holds the fast path off on that network (from switchDwell, doubling to 10 min).
    - The client's bb1 request overrides the relay's losstol downlink.
 4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs.
 

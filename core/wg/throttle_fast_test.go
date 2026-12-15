@@ -39,10 +39,15 @@ func TestFastSignature(t *testing.T) {
 		{"too few packets", slots(6, fastSample{received: 8, missing: 2}), false},
 		{"too short a history", slots(5, fastSample{received: 80, missing: 20}), false},
 		{"heavy loss, too few packets over the horizon", slots(6, fastSample{received: 32, missing: 8}), false},
-		{"half of every slot lost for 1.5 s (the short rule)", slots(3, fastSample{received: 43, missing: 43, sent: 30}), true},
+		{"half of every slot lost for 1.5 s only (one burst: the short rule needs the whole horizon)", slots(3, fastSample{received: 43, missing: 43, sent: 30}), false},
+		{"the short rule: light loss from the start, half of every slot lost in the last 1.5 s, too few packets for the heavy rule",
+			append(slots(3, fastSample{received: 30, missing: 3}), slots(3, fastSample{received: 30, missing: 30})...), true},
+		{"one 1.5 s burst after a clean start (Wi-Fi interference, a roam on the same gateway)",
+			append(slots(3, fastSample{received: 100, sent: 30}), slots(3, fastSample{received: 43, missing: 43, sent: 30})...), false},
 		{"half of every slot lost for 1 s only", slots(2, fastSample{received: 43, missing: 43, sent: 30}), false},
 		{"half lost, a handful of packets", slots(3, fastSample{received: 5, missing: 5}), false},
-		{"half of the upload lost for 1.5 s", slots(3, fastSample{sent: 60, lost: 30, received: 30}), true},
+		{"half of the upload lost for 1.5 s only", slots(3, fastSample{sent: 60, lost: 30, received: 30}), false},
+		{"the short rule on the upload", append(slots(3, fastSample{sent: 30, lost: 3, received: 30}), slots(3, fastSample{sent: 30, lost: 30, received: 30})...), true},
 		{"half lost behind a standing queue", slots(3, fastSample{received: 43, missing: 43, srtt: 400 * time.Millisecond, minRTT: 80 * time.Millisecond}), false},
 		{"heavy loss behind a standing queue (a slow or bloated line)", slots(6, fastSample{received: 80, missing: 20, srtt: 400 * time.Millisecond, minRTT: 80 * time.Millisecond}), false},
 		{"no RTT sample", slots(6, fastSample{received: 80, missing: 20, srtt: 1, minRTT: -1}), false},
@@ -191,6 +196,27 @@ func TestCarrierFastThrottleOff(t *testing.T) {
 	}
 }
 
+// A move to TCP whose dial fails (a reset or a timeout, not a rejection) holds the fast path off on that network: the
+// verdict in force does not make it dial TCP again every fastDwell (review R20: 19 dials in 2 s before the fix).
+func TestCarrierFastThrottleFailedMoveBacksOff(t *testing.T) {
+	m, d := fastTestManager(t, true)
+	d.set(CarrierTCP, failoverBehavior{fail: true})
+	m.caches.memory.recordVerdict(netpath.Hint{}.Key(), verdictTCPBetter, time.Now(), time.Hour, time.Hour)
+	before := FastThrottleRemedies()
+	drivePath(t, m, byKind(policedDownload(10_000), clean(30_000)))
+	waitFor(t, 5*time.Second, "a TCP dial", func() bool { return d.count(CarrierTCP) >= 1 })
+	time.Sleep(2 * time.Second)
+	if n := d.count(CarrierTCP); n != 1 {
+		t.Fatalf("TCP dialed %d times after a failed move, want 1 (the fast path backs off)", n)
+	}
+	if m.carrier() != CarrierHTTPS3 {
+		t.Fatalf("carrier %v, want HTTP/3 (the TCP dial fails)", m.carrier())
+	}
+	if FastThrottleRemedies() != before {
+		t.Fatalf("a failed move counted as a remedy: %d, want %d", FastThrottleRemedies(), before)
+	}
+}
+
 // The fast path keeps the dwell after a carrier change: no A/B inside it.
 func TestCarrierFastThrottleDwell(t *testing.T) {
 	d := newFailoverDialers(t)
@@ -245,8 +271,8 @@ func TestThrottleStreamArm(t *testing.T) {
 }
 
 // TestThrottleStreamArmBuiltIn: the arming is a built-in default (a tunnel carrying only TCP 加速 streams must close
-// throttle windows as one carrying WireGuard data does), the lab's kill-switch turns it off by name, and the fast
-// path stays off until it is measured.
+// throttle windows as one carrying WireGuard data does), the lab's kill-switch turns it off by name, and so is the
+// fast path (built in since the R20 integration), each turned off by its own name.
 func TestThrottleStreamArmBuiltIn(t *testing.T) {
 	t.Cleanup(func() { applyBuiltins("") })
 	applyBuiltins("")
