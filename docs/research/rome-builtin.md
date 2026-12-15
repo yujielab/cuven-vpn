@@ -89,7 +89,7 @@ Checked against rome-goodput.md §3, solomon-reconnect.md ("The tell"), ROME-v1'
   Turbo's fixed rate. An observer sees it only by dropping packets itself, which is active probing. HY2-brutal goes
   further.
 
-Carrier, recovery and FEC tells (R20/R21), each recorded and priced in the loss3 arm of final-tell.sh:
+Carrier, recovery and FEC tells (R20/R21), each recorded, not measured (the loss3 Rome arm of final-tell.sh is a placeholder with no capture yet):
 - **back-to-Q after a T win (recover.go, GOAWAY 3):** when carrier T wins the race Rome keeps trying carrier Q in
   the background; a try that succeeds sends ROME_GOAWAY reason 3 on T and the session returns to Q. An on-path
   observer sees the TCP carrier carry a session, then a GOAWAY and close, with a QUIC connection to the same relay

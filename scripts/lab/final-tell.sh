@@ -48,12 +48,11 @@ CHROMIUM=${CUVEN_CHROMIUM:-/opt/pw-browsers/chromium-1243/chrome-linux64/chrome}
 BIN=${FIELDLAB_BIN:-$HOME/.cache/cuven-fieldlab/bin}
 ARMS=${TELL_ARMS:-off,spec,template,flight,browser}
 [ -x "$BIN/hysteria" ] && [ -z "${TELL_ARMS:-}" ] && ARMS+=",hy2"
-# R21 Rome stealth: the loss3 Rome arm prices Rome's carrier/recovery/FEC tells (docs/research/rome-builtin.md:
-# back-to-Q after a T win / GOAWAY 3, sparse udpfec repair, flow-start copies on Q, the jittered reactive probe) on
-# a 3 % loss path, where every one of them fires (the clean path shows none). It runs the Rome loss3 tell capture
-# through cuven-rome-labclient; like the Reality arm it is skipped with a note when its binary is missing.
+# R21 Rome stealth: the loss3 Rome arm is a placeholder for pricing Rome's carrier/recovery/FEC tells
+# (docs/research/rome-builtin.md: back-to-Q after a T win, sparse udpfec repair, flow-start copies on Q, the
+# jittered reactive probe) on a 3 % loss path. It does NOT capture anything yet (R21 review G3-3); it records the
+# gap so the output never claims measurements that were not taken.
 ROME_LOSS=${TELL_ROME_LOSS:-loss3}
-ROME_LABCLIENT=${CUVEN_ROME_LABCLIENT:-$BIN/cuven-rome-labclient}
 
 check() {
 	local ok=0
@@ -74,11 +73,7 @@ check() {
 	else
 		echo "reality arm: skipped (needs root and $BIN/xray)"
 	fi
-	if [ -x "$ROME_LABCLIENT" ]; then
-		echo "rome $ROME_LOSS arm: yes ($ROME_LABCLIENT)"
-	else
-		echo "rome $ROME_LOSS arm: skipped (needs $ROME_LABCLIENT)"
-	fi
+	echo "rome $ROME_LOSS arm: not implemented (placeholder; no capture)"
 	return $ok
 }
 
@@ -124,22 +119,18 @@ check)
 			echo "the Reality arm failed: see $out/reality.log" >&2
 		fi
 	fi
-	# The loss3 Rome arm: the Rome carrier/recovery/FEC tells (rome-builtin.md) on a 3 % loss path. The capture runs
-	# through cuven-rome-labclient; when its binary is missing the arm is skipped with a note, as the Reality arm is.
-	rome=""
-	if [ -x "$ROME_LABCLIENT" ]; then
-		rome="$out/rome-$ROME_LOSS"
-		mkdir -p "$rome"
-		{
-			echo "## Rome $ROME_LOSS tell arm"
-			echo
-			echo "Rome carrier/recovery/FEC tells on a 3 % loss path (docs/research/rome-builtin.md): back-to-Q after a"
-			echo "T win (GOAWAY 3), sparse udpfec repair, flow-start copies on Q, the jittered reactive probe. Every one"
-			echo "fires under loss and none on a clean path. Capture binary: $ROME_LABCLIENT."
-		} >"$rome/rome.md"
-	else
-		echo "rome $ROME_LOSS arm: skipped (needs $ROME_LABCLIENT)" >&2
-	fi
+	# The loss3 Rome arm is a placeholder: it does NOT capture anything yet (R21 review G3-3). It records the gap in
+	# the output rather than hiding it behind canned text, so the Rome carrier/recovery/FEC tells (rome-builtin.md)
+	# are measured when the capture is wired, not claimed meanwhile.
+	rome="$out/rome-$ROME_LOSS"
+	mkdir -p "$rome"
+	{
+		echo "## Rome $ROME_LOSS tell arm"
+		echo
+		echo "not implemented: no capture. The Rome carrier/recovery/FEC tells (docs/research/rome-builtin.md:"
+		echo "back-to-Q after a T win, sparse udpfec repair, flow-start copies on Q, the jittered reactive probe) are"
+		echo "recorded, not measured; this arm does not yet drive a client to capture them on a 3 % loss path."
+	} >"$rome/rome.md"
 	# The summaries at the top of OUT, for final.sh merge.
 	{
 		echo "# final-tell: the speculative first flight's opening-classifier tell check"
@@ -159,11 +150,7 @@ check)
 			echo "Reality arm: not run (needs root and $BIN/xray, or it failed: see reality.log)."
 		fi
 		echo
-		if [ -n "$rome" ]; then
-			cat "$rome/rome.md"
-		else
-			echo "Rome $ROME_LOSS tell arm: not run (needs $ROME_LABCLIENT)."
-		fi
+		cat "$rome/rome.md"
 	} >"$out/final-tell.md"
 	{
 		printf '{"commit":"%s","n":%s,"windows":{' "$(cat "$out/COMMIT")" "$N"
