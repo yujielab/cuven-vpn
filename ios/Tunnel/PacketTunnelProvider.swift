@@ -597,9 +597,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // ignored in 高安全模式.
                 engine.setSessionTickets(tickets?.read())
                 engine.setRomeTickets(romeTickets?.read())
-                // The server's grant of the speculative first flight, kept from the last connect: without it the
-                // core never speculates.
-                MobileSetRelayGrantedSpeculative(ServerHints.decode(hints?.read()).speculativeGranted)
+                // The speculative first flight (cold connect): the app turns the core's switch on; the core still
+                // speculates only in 标准 with TCP 加速 over HTTP/3, with a certificate pin, and only to a server that
+                // granted it at the last connect (never 高安全 or 智能: wg.earlyReady). The grant is kept per server.
+                MobileSetSpeculativeFirstFlight(true)
+                MobileSetRelayGrantedSpeculative(
+                    ServerHints.decode(hints?.read()).granted(by: connection.solomon?.peerPublicKey))
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
                 // The relay's alternate addresses, as the server sent them inside the tunnel at the last connect
@@ -1473,6 +1476,7 @@ private final class Session {
         // The grant is Cuven Solomon's: read it only while a Solomon session is the live one.
         let solomonLive = current.solomon != nil && current.profile.transport != .rome
         let hints = solomonLive ? hints : nil
+        let server = current.solomon?.peerPublicKey
         let alternates = solomonLive ? alternates : nil
         return { engine in
             solomon?.save(engine.sessionTickets())
@@ -1489,13 +1493,11 @@ private final class Session {
                 }
             }
             if let hints {
-                // Only a grant is written: the engine also answers false while no carrier is up (as at a stop),
-                // which says nothing about the server. A server that stops granting simply refuses the first
-                // flight, and the core falls back.
-                var kept = ServerHints.decode(hints.read())
-                if !kept.speculativeGranted, engine.relayGrantedSpeculative() {
-                    kept.speculativeGranted = true
-                    hints.save(kept.encoded)
+                // Read once the carrier is up (5 s after a connect, and at sleep and stop): a speculative start
+                // returns before the server's answer.
+                let kept = ServerHints.decode(hints.read())
+                if let next = kept.recording(grantedNow: engine.relayGrantedSpeculative(), by: server) {
+                    hints.save(next.encoded)
                 }
             }
         }

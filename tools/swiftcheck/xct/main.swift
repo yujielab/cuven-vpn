@@ -428,6 +428,9 @@ XCTMain([
     testCase([
         ("testNothingKeptChangesNothing", ServerHintsTests.testNothingKeptChangesNothing),
         ("testAGrantRoundTrips", ServerHintsTests.testAGrantRoundTrips),
+        ("testAGrantBelongsToItsServer", ServerHintsTests.testAGrantBelongsToItsServer),
+        ("testOnlyANewGrantIsRecorded", ServerHintsTests.testOnlyANewGrantIsRecorded),
+        ("testTheExtensionArmsAndRecordsPerServer", ServerHintsTests.testTheExtensionArmsAndRecordsPerServer),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
