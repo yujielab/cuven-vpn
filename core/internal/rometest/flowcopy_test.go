@@ -140,8 +140,9 @@ func TestRomeFlowCopyArmsAfterLoss(t *testing.T) {
 	}
 }
 
-// The client arms a new TCP flow's first request and nothing else: not the session request, and not the request
-// that resumes a flow on a new connection (the relay arms fresh flows only, too). With the lab's always-on arm,
+// The client arms a request that asks the relay for a new TCP flow (a flow's first request, or one sent again as a
+// fresh request) and nothing else: not the session request, and not the request that resumes a flow on a new
+// connection (the relay arms fresh flows only, too). With the lab's always-on arm,
 // from before the session starts: one flow, one armed stream; the connection is cut, the session and the flow
 // resume on a new one, and the count has not moved.
 func TestRomeFlowCopyArmsNewFlowsOnly(t *testing.T) {
