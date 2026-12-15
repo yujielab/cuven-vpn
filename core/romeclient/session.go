@@ -1111,10 +1111,9 @@ type attachment struct {
 	hold      bool
 	wantNew   bool // its session request asked for a new session (rome-resume: ?0)
 	refused   atomic.Bool
-	pong      atomic.Int64  // unix nanoseconds of the last PONG (or of the attach)
-	flowIn    atomic.Uint64 // bytes its flows' streams delivered (recover-keep's sign of life, recover.go)
-	ticketAt  atomic.Int64  // unix nanoseconds of the first ROME_TICKET stored from this attachment; 0 before
-	installed atomic.Int64  // unix nanoseconds of the install; 0 before
+	pong      atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	ticketAt  atomic.Int64 // unix nanoseconds of the first ROME_TICKET stored from this attachment; 0 before
+	installed atomic.Int64 // unix nanoseconds of the install; 0 before
 }
 
 // proven reports whether a proved its path: it lived healthyAfter.

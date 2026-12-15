@@ -98,12 +98,12 @@ func (p *pinger) due(now time.Time) bool {
 	return true
 }
 
-// life is what counts as the server answering on a: a capsule on the session's stream (a PONG, a flow
-// acknowledgement) or a flow's bytes. A QUIC packet alone does not: an ACK-only packet can be the answer to a probe
-// from a server that has lost the session, or a delayed acknowledgement of something sent before the outage.
-func (a *attachment) life() (capsule time.Time, flowBytes uint64) {
-	return time.Unix(0, a.pong.Load()), a.flowIn.Load()
-}
+// life is when the server last answered on a: the last capsule on the session's stream (a PONG, a flow
+// acknowledgement), read as it arrives. Nothing else counts. A QUIC packet alone does not: an ACK-only packet can
+// answer a probe from a server that has lost the session, or acknowledge late something sent before the outage.
+// A flow's bytes do not either: what the device reads now can have arrived before the outage and waited in the
+// stream's buffer for a slow reader, so counting them stood the standby down on a dead path, over and over.
+func (a *attachment) life() time.Time { return time.Unix(0, a.pong.Load()) }
 
 // demand reports whether something waits for the session: a flow, recent UDP, or an open waiting for an attachment.
 func (s *Session) demand() bool { return s.waiting.Load() > 0 || s.active() }
@@ -206,7 +206,6 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 		}
 	})
 	since := s.cfg.Now()
-	_, heard := a.life()
 	ticker := time.NewTicker(standbyTick)
 	defer ticker.Stop()
 	dead, gone := a.dead, a.c.Done()
@@ -219,6 +218,10 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 	}
 	var pingID, ticks uint64
 	var pings pinger
+	// A ping at once: the stand-down needs the server's answer on the session's stream, and the next due ping can
+	// be a second and a half away.
+	pingID++
+	a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
 	for {
 		select {
 		case r := <-done:
@@ -261,7 +264,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 				continue
 			}
 			ticks++
-			if capsule, flowBytes := a.life(); !stood && (flowBytes != heard || capsule.After(since)) && gate.standDown() {
+			if !stood && a.life().After(since) && gate.standDown() {
 				// The path is back on the connection the session has: keep it, drop the other.
 				stood = true
 				a.pong.Store(s.cfg.Now().UnixNano())
