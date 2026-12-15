@@ -14,6 +14,7 @@ final class StorageAuditTests: XCTestCase {
         let defaults: [(String, StorageManifest.Site)] = [
             (ExemptionSettingsStore.storageKey, .both),
             (TrackerSettingsStore.storageKey, .app),
+            ("screen.romeAutomatic", .app),
             (NotificationPreferencesStore.storageKey, .both),
             (TerminalNoticeGate.storageKey, .tunnel),
             (AlertBudgetStore.storageKey, .tunnel),

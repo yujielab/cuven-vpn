@@ -1,10 +1,9 @@
 import NetworkExtension
 import SwiftUI
 
-// 主屏幕 (APP.md): the connection card (connect, and the one-line status), 12 pt, the current-server
-// card (its sheet holds the server's details), and 「连接详情」, which pushes 监控. Before a scan, the
-// connection card's pill is 扫描二维码 and one short line says what to scan. One readable column at
-// every width.
+// The one screen (APP.md 「What the app must be」), top to bottom: the connection card (connect and its status),
+// 协议 (Cuven Solomon | Cuven Rome), 安全性, 速度, 隐私保护, 「智能模式」, then 「其它」 as folded rows. Before a scan the
+// connection card's pill is 扫描二维码 and one short line says what to scan. One readable column at every width.
 
 struct HomeView: View {
     @EnvironmentObject private var vpn: VPNController
@@ -27,16 +26,14 @@ struct HomeView: View {
         .cuvenScreenMargins()
         .background(PageColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        // The tab bar names the page; the connection card is the focal point (VISUAL11 §3.1).
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        // Before the first scan the connection card's own 扫描二维码 is the one way in: no toolbar item at all,
-        // so no empty capsule either.
-        .modifier(ScanToolbar(shown: vpn.displayedServer != nil, button: scanButton))
-        .navigationDestination(for: HomeRoute.self) { route in
-            switch route {
-            case .monitor: MonitorPage()
-            }
+        // 「其它」's pages (例外网络, 通知, 隐私说明, 诊断 and its sub-pages, 开源许可).
+        .navigationDestination(for: SettingsRoute.self) { route in
+            Self.destination(route)
+        }
+        .navigationDestination(for: NotificationSettingsRoute.self) { _ in
+            NotificationSettingsView()
         }
         .sensoryFeedback(.success, trigger: connectedFeedback)
         .sensoryFeedback(.impact(weight: .light), trigger: disconnectedFeedback)
@@ -60,37 +57,29 @@ struct HomeView: View {
                     perform(action)
                 }
             }
-            if let server = vpn.displayedServer {
-                ServerSummaryCard(server: server)
-                monitorLink
-            } else if vpn.loaded {
+            if vpn.displayedServer == nil, vpn.loaded {
                 // The QR code is the only way in; say what it holds.
                 PanelFootnote("扫描管理员给你的二维码。二维码就是密钥，别给别人看。")
             }
+            // The sliders are for a scanned server; before that the screen is the card and 「其它」.
+            if vpn.server != nil {
+                ProtocolSwitchCard()
+                ScreenControlsSection()
+            }
+            OtherSection()
         }
     }
 
-    /// Adds or replaces a server once one exists.
-    private var scanButton: some View {
-        Button {
-            router.scan(.primary)
-        } label: {
-            Label("扫描二维码", systemImage: "qrcode.viewfinder")
+    @ViewBuilder
+    static func destination(_ route: SettingsRoute) -> some View {
+        switch route {
+        case .diagnostics: SecurityView()
+        case .exemptions: ExemptionsView()
+        case .exemptionRules: ExemptionRulesView()
+        case .privacy: PrivacyView()
+        case .licenses: LicensesView()
+        case .license(let module): LicenseDetailView(module: module)
         }
-        .disabled(!vpn.canEdit)
-        .accessibilityHint(vpn.editBlockReason ?? "")
-        .accessibilityIdentifier("scan")
-    }
-
-    /// 连接详情 lives behind this one quiet link.
-    private var monitorLink: some View {
-        Button {
-            router.showMonitor()
-        } label: {
-            PanelPillLabel("连接详情", systemImage: "waveform.path.ecg")
-        }
-        .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
-        .accessibilityIdentifier("monitor")
     }
 
     // MARK: Actions and haptics

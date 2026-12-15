@@ -2110,7 +2110,7 @@ extension VPNController {
         if running { await restartTunnel(manager) }
     }
 
-    static let localNetworkDefaultNotice = "现在默认不能访问局域网设备，更安全。要用打印机或隔空播放，在「设置」打开「允许访问局域网设备」。"
+    static let localNetworkDefaultNotice = "现在默认不能访问局域网设备，更安全。要用打印机或隔空播放，在「其它 › 高级」打开「允许访问局域网设备」。"
 }
 
 // MARK: - Re-signed installs (ConfigurationMirror)

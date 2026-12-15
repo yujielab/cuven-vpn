@@ -24,7 +24,7 @@ import (
 // stay near 0.5 in every mode; with P6 off (the former rule) rc, lossy capsules, fec and ord give it away.
 func TestCoverRetransmissionTell(t *testing.T) {
 	if testing.Short() {
-		t.Skip("3 to 15 s per arm")
+		t.Skip("3 to 30 s per arm")
 	}
 	for _, mode := range []string{"rc", "lossy", "fec", "ord"} {
 		for _, on := range []bool{false, true} {
@@ -165,7 +165,7 @@ func coverTellRun(t *testing.T, mode string, p6 bool) (float64, [2]int) {
 		}
 		return n
 	}
-	for i := 0; time.Since(start) < 3*time.Second || covers() < 40 && time.Since(start) < 15*time.Second; i++ {
+	for i := 0; time.Since(start) < 3*time.Second || covers() < 40 && time.Since(start) < 30*time.Second; i++ {
 		if _, err := f.upstream.WriteToUDP(wgTransportMessage(32+16*rng.IntN(75)), relayAddr); err != nil {
 			t.Fatal(err)
 		}

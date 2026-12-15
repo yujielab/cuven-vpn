@@ -62,10 +62,4 @@ final class HomePresentationTests: XCTestCase {
         XCTAssertEqual(connected.tone, .success)
         XCTAssertNil(connected.subtitle, "the card draws the uptime itself")
     }
-
-    func testServerRowTexts() throws {
-        XCTAssertEqual(ServerLetterTile.letter("东京 1"), "东")
-        XCTAssertEqual(ServerLetterTile.letter("  tokyo"), "T")
-        XCTAssertEqual(ServerLetterTile.letter("—"), "·")
-    }
 }
