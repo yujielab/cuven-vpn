@@ -423,9 +423,23 @@ func (s *Session) noteCarrier(a *attachment) {
 
 // proveQUIC is Config.quicProven: a carrier Q connection completed its handshake on this network although carrier
 // T won the race (a cold start whose QUIC handshake lost a datagram or two).
-func (s *Session) proveQUIC() {
+func (s *Session) proveQUIC() { s.proveQUICOn(s.quicGen()) }
+
+// quicGen is the path's generation: forgetQUIC starts a new one at every path change. A race carries the
+// generation it started in (attachWith), and what it reports later about an earlier path's QUIC is ignored.
+func (s *Session) quicGen() uint64 {
 	s.qProofMu.Lock()
 	defer s.qProofMu.Unlock()
+	return s.qGen
+}
+
+// proveQUICOn is proveQUIC from a race that started in generation gen.
+func (s *Session) proveQUICOn(gen uint64) {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	if gen != s.qGen {
+		return // the path changed since: that network's QUIC proves nothing about this one's
+	}
 	select {
 	case <-s.qProof:
 	default:
@@ -445,6 +459,7 @@ func (s *Session) forgetQUIC() {
 	s.qSeen.Store(false)
 	s.qTried.Store(false)
 	s.qProofMu.Lock()
+	s.qGen++
 	s.qProof = make(chan struct{})
 	s.qProofMu.Unlock()
 	s.dropSpare()
@@ -472,6 +487,12 @@ type spareKey struct{}
 
 // keepQUIC is Config.keepQUIC: the session takes c unless the switches are off, it already holds one, or it ended.
 func (s *Session) keepQUIC(c Carrier, rebind func(limit func() (uint64, bool))) bool {
+	return s.keepQUICOn(s.quicGen(), c, rebind)
+}
+
+// keepQUICOn is keepQUIC from a race that started in generation gen: a connection made on an earlier path is not
+// kept (the race closes it).
+func (s *Session) keepQUICOn(gen uint64, c Carrier, rebind func(limit func() (uint64, bool))) bool {
 	if !exp.On(expColdKeepQ) || !exp.On(expColdReturnQ) || s.ctx.Err() != nil {
 		return false
 	}
@@ -480,7 +501,7 @@ func (s *Session) keepQUIC(c Carrier, rebind func(limit func() (uint64, bool))) 
 	}
 	s.qProofMu.Lock()
 	defer s.qProofMu.Unlock()
-	if s.qSpare != nil {
+	if s.qSpare != nil || gen != s.qGen {
 		return false
 	}
 	sp := &spareQ{c: c, rebind: rebind}

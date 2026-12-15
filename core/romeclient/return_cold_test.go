@@ -524,3 +524,47 @@ func TestColdReturnTicketWaitBounded(t *testing.T) {
 	answer(qctrl, http.StatusOK)
 	waitFor(t, 5*time.Second, func() bool { return s.Stats().Carrier == CarrierQ })
 }
+
+// A path change within the race's grace: the Q connection that then completes belongs to the network the session
+// left. It is closed, not kept, and proves nothing about the new network: no return try follows on its account.
+func TestColdReturnIgnoresTheOldPathsQ(t *testing.T) {
+	r := newColdRig(t, map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 700 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	})
+	go func() { _ = r.s.Start(context.Background()) }()
+	_, tctrl := r.request(t, CarrierT)
+	answer(tctrl, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, tctrl.upR) }()
+	r.waitCarrier(t, CarrierT)
+	r.s.forgetQUIC() // the path changed while the race's Q is still dialing
+	// The old race's Q connects at 700 ms: it must be closed.
+	var q *raceCarrier
+	select {
+	case q = <-r.d.made:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the race's Q never connected")
+	}
+	if q.kind != CarrierQ {
+		t.Fatalf("a %v connection, want the race's Q", q.kind)
+	}
+	select {
+	case <-q.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the old path's Q connection was kept")
+	}
+	select {
+	case <-q.opened:
+		t.Fatal("a session request went out on the old path's Q connection")
+	default:
+	}
+	select {
+	case <-r.s.quicProof():
+		t.Fatal("the old path's Q proved QUIC for the new path")
+	default:
+	}
+	time.Sleep(600 * time.Millisecond) // six times the first try's wait
+	if ks := r.kinds(); !slices.Equal(ks, []CarrierKind{CarrierQ, CarrierT}) || r.s.Stats().Carrier != CarrierT {
+		t.Fatalf("dials %v, carrier %v: want the race's two dials and T", ks, r.s.Stats().Carrier)
+	}
+}
