@@ -40,8 +40,9 @@ var builtin = map[string]string{
 	"cc-drain":      "",
 	"cc-lt-police":  "",
 	"cc-resume":     "",
-	// Recovery after an outage. recover-probe and recover-probe-relay are held: a fixed 200 ms probe series into
-	// an outage is a tell (docs/research/solomon-reconnect.md, "The tell").
+	// Recovery after an outage. probe-heard (R21, both ends; quic-go patch 58): the first packet heard while probe
+	// timeouts run is answered with one probe at once; the timer stays quic-go's. Unit tests only, no lab row.
+	"probe-heard":      "",
 	"recover-keep":     "",
 	"recover-fresh":    "",
 	"recover-retry":    "",

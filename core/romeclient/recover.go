@@ -3,6 +3,7 @@ package romeclient
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"sync"
@@ -16,10 +17,11 @@ import (
 
 // Recovery after an outage (R18 research prototypes; every one is off unless core/rome/exp names it):
 //
-//   - recover-probe[=ms]: carrier Q's connections keep probing a silent path every ms (200) for at most
-//     probeWindow while the session has demand (a flow open, or UDP in the last second), instead of quic-go's
-//     doubling interval, and answer the first packet heard with a probe at once (quic-go patch 37). The relay's
-//     side is recover-probe-relay.
+//   - probe-heard (built in, R21): carrier Q's connections answer the first packet heard from the server while
+//     their probe timeouts run with one probe at once (quic-go patch 58), instead of at the backed-off timer. The
+//     timer itself is quic-go's: a path that is silent both ways is probed at quic-go's times and in its number.
+//     The relay's side has the same name. (recover-probe, a probe every 200 ms into an outage, was held for that
+//     fixed series and is removed.)
 //   - recover-keep: a path that is silent for deadAfter does not detach the session. The connection stays the
 //     session's while a second one is attached in the background with the usual backoff (never in 0-RTT: its
 //     session request must not leave before the old connection had its chance); whichever answers first wins. A
@@ -34,15 +36,13 @@ import (
 //   - recover-return-q[=ms]: a session that an outage moved from carrier Q to T tries Q alone again after ms (1000),
 //     then at doubling intervals, and moves back when Q attaches (returnToQ, below).
 const (
-	expProbe  = "recover-probe"
+	expProbeHeard = "probe-heard"
+
 	expKeep   = "recover-keep"
 	expFresh  = "recover-fresh"
 	expRetry  = "recover-retry"
 	expRedial = "recover-redial"
 
-	probeCeilingDefault = 200 * time.Millisecond
-	// probeWindow bounds the probing of one silent stretch: after it the interval doubles again.
-	probeWindow = 15 * time.Second
 	// retryCapDefault and retryWindow bound recover-retry: at most one attach per cap, for this long.
 	retryCapDefault = 3 * time.Second
 	retryWindow     = 30 * time.Second
@@ -66,29 +66,33 @@ func expMillis(name string, def, lo, hi time.Duration) (time.Duration, bool) {
 	return def, true
 }
 
-// probeCeiling is recover-probe's interval.
-func probeCeiling() (time.Duration, bool) {
-	return expMillis(expProbe, probeCeilingDefault, 50*time.Millisecond, 5*time.Second)
+// pingGap is the wait between two ROME_PINGs while flows are active: uniform over 0.5 to 1.5 s, 1 s on average
+// (it was exactly 1 s: a fixed beat on an otherwise silent path).
+func pingGap() time.Duration {
+	return 500*time.Millisecond + time.Duration(rand.Int64N(int64(time.Second)))
 }
 
-// demandCarrier is a carrier that probes a silent path only while told the session has demand (recover-probe).
-type demandCarrier interface{ SetDemand(on bool) }
+// pinger says when the next ROME_PING is due. Gaps are counted from the last due time, not from the tick that
+// noticed it, so the coarse ticks that poll it do not stretch the average.
+type pinger struct{ next time.Time }
 
-// heardCounter is a carrier that counts what it received from the server: packets on Q, bytes on T (recover-keep).
-type heardCounter interface{ Received() uint64 }
-
-// setDemand tells a's carrier whether the session has demand.
-func (a *attachment) setDemand(on bool) {
-	if d, ok := a.c.(demandCarrier); ok {
-		d.SetDemand(on)
+func (p *pinger) due(now time.Time) bool {
+	if p.next.IsZero() || now.Sub(p.next) > 2*time.Second { // the first, or after a pause: count from now
+		p.next = now.Add(pingGap())
+		return false
 	}
+	if now.Before(p.next) {
+		return false
+	}
+	p.next = p.next.Add(pingGap())
+	return true
 }
 
-func (a *attachment) received() uint64 {
-	if h, ok := a.c.(heardCounter); ok {
-		return h.Received()
-	}
-	return 0
+// life is what counts as the server answering on a: a capsule on the session's stream (a PONG, a flow
+// acknowledgement) or a flow's bytes. A QUIC packet alone does not: an ACK-only packet can be the answer to a probe
+// from a server that has lost the session, or a delayed acknowledgement of something sent before the outage.
+func (a *attachment) life() (capsule time.Time, flowBytes uint64) {
+	return time.Unix(0, a.pong.Load()), a.flowIn.Load()
 }
 
 // demand reports whether something waits for the session: a flow, recent UDP, or an open waiting for an attachment.
@@ -191,7 +195,8 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 			}
 		}
 	})
-	since, heard := s.cfg.Now(), a.received()
+	since := s.cfg.Now()
+	_, heard := a.life()
 	ticker := time.NewTicker(standbyTick)
 	defer ticker.Stop()
 	dead, gone := a.dead, a.c.Done()
@@ -203,6 +208,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 		}
 	}
 	var pingID, ticks uint64
+	var pings pinger
 	for {
 		select {
 		case r := <-done:
@@ -245,7 +251,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 				continue
 			}
 			ticks++
-			if !stood && (a.received() != heard || time.Unix(0, a.pong.Load()).After(since)) && gate.standDown() {
+			if capsule, flowBytes := a.life(); !stood && (flowBytes != heard || capsule.After(since)) && gate.standDown() {
 				// The path is back on the connection the session has: keep it, drop the other.
 				stood = true
 				a.pong.Store(s.cfg.Now().UnixNano())
@@ -253,9 +259,8 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 			}
 			if ticks%uint64(tick/standbyTick) == 0 {
 				s.sendAcks(a)
-				a.setDemand(s.demand())
 			}
-			if ticks%uint64(pingTicks*tick/standbyTick) == 0 {
+			if pings.due(s.cfg.Now()) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
 			}

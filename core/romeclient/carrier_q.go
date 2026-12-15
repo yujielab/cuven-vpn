@@ -113,10 +113,9 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
-	if d, ok := probeCeiling(); ok {
-		// recover-probe (recover.go; quic-go patch 37): a silent path is probed every d while the session has demand.
-		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
-	}
+	// probe-heard (recover.go; quic-go patch 58): the first packet heard while probe timeouts run is answered with
+	// one probe at once. The timer is quic-go's.
+	qc.ProbeOnHeard = exp.On(expProbeHeard)
 	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
@@ -243,9 +242,8 @@ func (q *qCarrier) Heard() <-chan struct{} {
 	return heard
 }
 
-// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
-func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
-func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
+// Received counts the server's packets.
+func (q *qCarrier) Received() uint64 { return q.conn.ConnectionStats().PacketsReceived }
 
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
