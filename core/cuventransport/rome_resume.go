@@ -254,9 +254,11 @@ func (f *romeTCPFlow) pump() {
 				f.keepLocked(n)
 			}
 			st := f.out
+			// Read under f.mu: the flow's end rewrites the chunk list (romeChunks.drop), this field with it.
+			kept := keep && f.chunks.kept
 			f.mu.Unlock()
 			if st != nil {
-				f.writeAt(st, off, dst[:n], keep && f.chunks.kept)
+				f.writeAt(st, off, dst[:n], kept)
 			}
 		}
 		if err != nil {
