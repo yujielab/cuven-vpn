@@ -43,12 +43,13 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # The switches built into Rome (core/rome/exp's builtin table, the relay's -rome-quic-cc losstol and
 # -rome-resume-session-kb 8192 defaults) are on in every Rome row and left this list (rome-builtin2, 12/9): the
 # "Rome" row measures the defaults. What is left are the HELD switches (docs/research/rome-builtin.md), on top of
-# the defaults (pmtu1500 left the list, R21): nofullpad (a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
-# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured). recover-probe and
-# recover-probe-relay left the list in R21: removed, probe-heard is built in instead. procs=1 overrides the fair cost
-# cell's GOMAXPROCS for Rome-held's client. A built-in switch is turned off for an A/B with name=off (no commas).
+# the defaults (pmtu1500 and gc-relay left the list, R21): nofullpad (a tell) and procs=1 (an iPhone's single-core
+# ceiling, unmeasured). gc-relay=50 is a protocol default (core/rome/exp/exp.go), so holding rexp:gc-relay=50 was a
+# no-op and it is dropped (G3-5); recover-probe and recover-probe-relay were removed in R21 (probe-heard is built in
+# instead). procs=1 overrides the fair cost cell's GOMAXPROCS for Rome-held's client. A built-in switch is turned
+# off for an A/B with name=off (no commas), which the key check accepts.
 ROME_HELD_SWITCHES=${ROME_HELD_SWITCHES:-"
-  rexp:nofullpad cexp:procs=1 rexp:gc-relay=50
+  rexp:nofullpad cexp:procs=1
 "}
 #
 # Solomon all's switches ("Solomon all" in the tables): cuven-matrix -solomon keys, on top of today's 标准 (obf:1,transport:0,cc:0).
@@ -175,7 +176,23 @@ cost_env() {
 # spend the one run on a row without it. Rome's experiment names are quoted in core; Solomon's 实验性功能 ids too
 # (core/mobile); a relay flag must be declared by the relay's flag set. The other keys are checked by cuven-matrix.
 check_switches() {
-	local t name missing=() commas=()
+	local t name missing=() commas=() row
+	# G3-4: FINAL_ROWS must name only known rows (a stale "rome-all" would run with no Rome row at all), and the
+	# renamed ROME_ALL_SWITCHES must not be set (its keys would be silently ignored now the variable is
+	# ROME_HELD_SWITCHES).
+	if [ -n "${ROME_ALL_SWITCHES:-}" ]; then
+		echo "ROME_ALL_SWITCHES is set but was renamed to ROME_HELD_SWITCHES (R21); its keys would be ignored" >&2
+		return 1
+	fi
+	for row in $FINAL_ROWS; do
+		case "$row" in
+		rome-held | rome | solomon-all | solomon | smart-all) ;;
+		*)
+			echo "unknown FINAL_ROWS word: $row (known: rome-held rome solomon-all solomon smart-all)" >&2
+			return 1
+			;;
+		esac
+	done
 	for t in $ROME_HELD_SWITCHES $SOLOMON_ALL_SWITCHES; do
 		case "$t" in *,*) commas+=("$t") ;; esac
 	done
@@ -184,16 +201,17 @@ check_switches() {
 		return 1
 	fi
 	# The Rome row ("Rome-held") prices only HELD switches on top of the shipped defaults (docs/research/rome-builtin.md:
-	# nofullpad, procs, gc-relay — pmtu1500 left the list and recover-probe was removed, R21). A built-in default
-	# belongs off this list; a key that is neither built-in nor held is a typo or a dropped switch that would quietly
-	# skew the final row, so the check refuses it.
-	local held known=" nofullpad procs gc-relay " unheld=()
+	# nofullpad and procs — pmtu1500 and gc-relay left the list and recover-probe was removed, R21). A built-in default
+	# belongs off this list (a "<builtin>=off" A/B key is allowed, so the documented toggle works); a key that is
+	# neither built-in nor held is a typo or a dropped switch that would quietly skew the final row, so it is refused.
+	local held known=" nofullpad procs " unheld=()
 	for t in $ROME_HELD_SWITCHES; do
 		case "$t" in
 		exp:* | rexp:* | cexp:*) held=${t#*:} ;;
 		*:*) continue ;;
 		*) held=$t ;;
 		esac
+		case "$held" in *=off) continue ;; esac # a built-in turned off for an A/B
 		held=${held%%=*}
 		case "$known" in *" $held "*) ;; *) unheld+=("$held") ;; esac
 	done
