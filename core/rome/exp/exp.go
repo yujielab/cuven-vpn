@@ -67,6 +67,10 @@ var builtin = map[string]string{
 	// source of a slow flow (at most 600 packets a second) is followed by one repair, at most 4 Mbit/s of them.
 	// Synthetic-clock unit tests only; no lab row.
 	"udpfec-sparse": "",
+	// udpfec's gate follows the loss-tolerant sender's learned loss where the connection has one (R21 loss-2a,
+	// both ends; cuventransport/rome_udpfec.go sampleFloor). Unit tests only; udpfec-floor=off keeps the packet
+	// rule (three losses and 0.1 % of a window).
+	"udpfec-floor": "",
 	// Tail repair (R21, both ends; cuventransport/rome_tailrepair.go, quic-go patch 40): on a path where the
 	// loss-tolerant sender has learned random loss, a flight's last packet is sent once more, within a budget of
 	// min(2 × the learned loss, 20 %) of the bytes; nothing on a clean path or under a policer hold. Unit tests
