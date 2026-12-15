@@ -430,6 +430,86 @@ func (s *Session) forgetQUIC() {
 	s.qProofMu.Lock()
 	s.qProof = make(chan struct{})
 	s.qProofMu.Unlock()
+	s.dropSpare()
+}
+
+// cold-keep-q (built in, R21; needs cold-return-q): the carrier Q connection that lost a cold start's race to T
+// but completed its handshake within the grace is kept instead of closed, and returnToQ moves the session onto it
+// at once: no second QUIC handshake and no wait for the first try. A kept connection that nothing adopts within
+// spareHold is closed, as it used to be at once; so is one left when the path changes or the session ends.
+const (
+	expColdKeepQ = "cold-keep-q"
+	spareHold    = 3 * time.Second
+)
+
+// spareQ is a kept carrier Q connection and the way to give its receive-window limit to the attachment that
+// adopts it (race.go, windowRef).
+type spareQ struct {
+	c      Carrier
+	rebind func(limit func() (uint64, bool))
+	timer  *time.Timer
+}
+
+// spareKey is the context key under which attachWith finds the connection to adopt.
+type spareKey struct{}
+
+// keepQUIC is Config.keepQUIC: the session takes c unless the switches are off, it already holds one, or it ended.
+func (s *Session) keepQUIC(c Carrier, rebind func(limit func() (uint64, bool))) bool {
+	if !exp.On(expColdKeepQ) || !exp.On(expColdReturnQ) || s.ctx.Err() != nil {
+		return false
+	}
+	if _, on := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute); !on {
+		return false // nothing would adopt it
+	}
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	if s.qSpare != nil {
+		return false
+	}
+	sp := &spareQ{c: c, rebind: rebind}
+	sp.timer = time.AfterFunc(spareHold, func() {
+		s.qProofMu.Lock()
+		mine := s.qSpare == sp
+		if mine {
+			s.qSpare = nil
+		}
+		s.qProofMu.Unlock()
+		if mine {
+			_ = c.Close() // nothing adopted it: an idle connection is not held
+		}
+	})
+	s.qSpare = sp
+	return true
+}
+
+// takeSpare hands the kept connection to its adopter, if one is held and alive.
+func (s *Session) takeSpare() *spareQ {
+	s.qProofMu.Lock()
+	sp := s.qSpare
+	s.qSpare = nil
+	s.qProofMu.Unlock()
+	if sp == nil {
+		return nil
+	}
+	sp.timer.Stop()
+	select {
+	case <-sp.c.Done():
+		return nil
+	default:
+		return sp
+	}
+}
+
+// dropSpare closes the kept connection, if any.
+func (s *Session) dropSpare() {
+	s.qProofMu.Lock()
+	sp := s.qSpare
+	s.qSpare = nil
+	s.qProofMu.Unlock()
+	if sp != nil {
+		sp.timer.Stop()
+		_ = sp.c.Close()
+	}
 }
 
 // returnToQ starts recover-return-q's tries for a, an attachment on carrier T: ready closes when a Q attachment is
@@ -462,6 +542,24 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			case <-ctx.Done():
 				return
 			}
+		}
+		if sp := s.takeSpare(); sp != nil {
+			// The race's own Q connection (cold-keep-q): the session moves onto it now.
+			trying.Store(true)
+			next, err := s.attachSpare(ctx, sp)
+			trying.Store(false)
+			if err == nil {
+				if ctx.Err() != nil {
+					next.kill()
+					return
+				}
+				s.mu.Lock()
+				s.returned = next
+				s.mu.Unlock()
+				close(ch)
+				return
+			}
+			// It died, or was refused: the timed tries dial as before.
 		}
 		wait := first
 		for range returnTries {
@@ -517,6 +615,13 @@ func (s *Session) takeReturned() *attachment {
 	a := s.returned
 	s.returned = nil
 	return a
+}
+
+// attachSpare attaches the session on the kept connection sp, as attachOnly does on one it dials. A failed attach
+// closes the connection (attachWith does).
+func (s *Session) attachSpare(ctx context.Context, sp *spareQ) (*attachment, error) {
+	ticket, _, _ := s.tickets.Take()
+	return s.attachWith(context.WithValue(ctx, spareKey{}, sp), ticket, nil, false, CarrierQ, nil)
 }
 
 // attachOnly attaches the session on carrier kind alone, never in 0-RTT, with a ticket when one is kept (a spent

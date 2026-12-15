@@ -120,12 +120,31 @@ func headStart(network string) time.Duration {
 	return min(maxHeadStart, h)
 }
 
-// leg is one carrier's dial outcome.
+// leg is one carrier's dial outcome. rebind, on a carrier Q leg, points the connection's receive-window limit at
+// another attachment's (windowRef): a connection the session keeps past its race is adopted by a later attachment.
 type leg struct {
-	kind CarrierKind
-	c    Carrier
-	err  error
+	kind   CarrierKind
+	c      Carrier
+	err    error
+	rebind func(limit func() (uint64, bool))
 }
+
+// windowRef is a connection's receive-window limit that can be pointed at another attachment. QUIC keeps the
+// limit's callback for the life of the connection, and the limit must be the one announced on that connection
+// (resume.go, streamWindow): a kept connection starts with its dial's and is given its new attachment's when one
+// adopts it.
+type windowRef struct {
+	fn atomic.Pointer[func() (uint64, bool)]
+}
+
+func (r *windowRef) limit() (uint64, bool) {
+	if fn := r.fn.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return 0, false
+}
+
+func (r *windowRef) rebind(limit func() (uint64, bool)) { r.fn.Store(&limit) }
 
 // raceAddr races kinds (one or two) to one address within budget.
 func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.AddrPort, budget time.Duration,
@@ -171,9 +190,18 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 		if k != CarrierQ {
 			e = nil
 		}
+		legCfg, rebind := cfg, (func(func() (uint64, bool)))(nil)
+		if k == CarrierQ && cfg.streamWindow != nil && cfg.keepQUIC != nil {
+			// Carrier Q's own copy of the dial's settings, with a limit that a later attachment can take over.
+			ref := &windowRef{}
+			ref.rebind(cfg.streamWindow)
+			own := *cfg
+			own.streamWindow = ref.limit
+			legCfg, rebind = &own, ref.rebind
+		}
 		go func() {
-			c, err := dialOne(raceCtx, cfg, k, addr, cache, e)
-			legs <- leg{k, c, err}
+			c, err := dialOne(raceCtx, legCfg, k, addr, cache, e)
+			legs <- leg{k, c, err, rebind}
 		}()
 	}
 	start(kinds[0])
@@ -270,11 +298,17 @@ func settleQUIC(cfg *Config, mem *netpath.CarrierMemory, legs <-chan leg, n int,
 					go settleEarly(cfg, mem, l.c)
 					continue
 				}
-				_ = l.c.Close()
 				if !decided {
 					rememberIn(mem, cfg, l.c, false)
 					decided = true
-					cfg.proveQUIC() // T carries the session, and QUIC works here: recover-return-q may go back
+					// T carries the session, and QUIC works here: recover-return-q may go back, on this very
+					// connection when the session keeps it (cold-keep-q), else on one it dials.
+					if cfg.keepQUIC == nil || l.rebind == nil || !cfg.keepQUIC(l.c, l.rebind) {
+						_ = l.c.Close()
+					}
+					cfg.proveQUIC()
+				} else {
+					_ = l.c.Close()
 				}
 			case !decided && !isCancel(l.err):
 				blocked, decided = true, true

@@ -75,6 +75,11 @@ type Config struct {
 	// quicProven is called when a carrier Q connection completed its handshake on this network after carrier T won
 	// the race (race.go, settleQUIC); New sets it (recover.go: recover-return-q).
 	quicProven func()
+	// keepQUIC is offered the carrier Q connection that lost the race to T but completed its handshake within the
+	// grace (race.go, settleQUIC), with rebind, which points the connection's receive-window limit at another
+	// attachment's. It returns whether it took the connection; otherwise the race closes it, as before. New sets
+	// it (recover.go: cold-keep-q).
+	keepQUIC func(c Carrier, rebind func(limit func() (uint64, bool))) bool
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).

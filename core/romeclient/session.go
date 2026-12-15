@@ -59,6 +59,7 @@ type Session struct {
 	qTried      atomic.Bool   // an early carrier Q went unheard and T took over: QUIC is untried here, not blocked
 	qProofMu    sync.Mutex
 	qProof      chan struct{} // closed once QUIC is shown to work on this network while T carries the session
+	qSpare      *spareQ       // the race's losing Q connection, kept for returnToQ (cold-keep-q); under qProofMu
 	returned    *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
@@ -99,6 +100,7 @@ func New(cfg Config) *Session {
 	s.cfg.demand = s.demand // recover.go
 	s.qProof = make(chan struct{})
 	s.cfg.quicProven = s.proveQUIC
+	s.cfg.keepQUIC = s.keepQUIC
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -200,7 +202,15 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if only != 0 { // this carrier alone
 		cfg.Order = []CarrierKind{only}
 	}
-	c, err := dialRace(dctx, &cfg, s.tickets.TLSCache(), early)
+	var c Carrier
+	if sp, ok := ctx.Value(spareKey{}).(*spareQ); ok && sp != nil {
+		// returnToQ adopts the race's kept Q connection (recover.go, cold-keep-q): no dial. Its receive-window
+		// limit becomes this attachment's before anything is requested on it.
+		sp.rebind(a.streamWindow)
+		c = sp.c
+	} else {
+		c, err = dialRace(dctx, &cfg, s.tickets.TLSCache(), early)
+	}
 	if err != nil {
 		if ticket != nil {
 			s.tickets.Put(*ticket) // never seen by the server: usable again (spec §5.2)
@@ -995,6 +1005,7 @@ func (s *Session) end(err error) {
 			f.abort(ErrSessionEnded)
 		}
 		s.cancel()
+		s.dropSpare() // a kept Q connection (recover.go, cold-keep-q) ends with the session
 		s.cond.Broadcast()
 		s.udp.close()
 		if a != nil {

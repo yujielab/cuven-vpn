@@ -51,6 +51,9 @@ var builtin = map[string]string{
 	// A cold start that carrier T won goes back to Q too once QUIC is shown to work, and the race's head start
 	// covers one lost Initial (romeclient, R21). Unit tests with fake dialers only; no lab row.
 	"cold-return-q": "",
+	// The race's losing Q connection is kept for that return instead of closed and dialed again (romeclient, R21):
+	// no second QUIC handshake. Unit tests with fake dialers only; no lab row.
+	"cold-keep-q": "",
 	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
 	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
 	"ackdec":      "",
