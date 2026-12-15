@@ -44,14 +44,14 @@ struct DeviceRegistrationOverlay: View {
     @ViewBuilder private var detail: some View {
         switch phase {
         case .registering:
-            detailText("这台设备会生成自己的密钥并向服务器登记，私钥不会离开本机。")
+            detailText("密钥只留在这台设备上。")
         case .registered(_, let unchanged):
             if unchanged { detailText("配置未变化。") }
         case .failed(let message):
             Callout(message, tone: .critical)
                 .multilineTextAlignment(.leading)
         case .cancelled:
-            detailText("服务器可能已经完成登记；再次扫描同一个二维码不会占用新的名额。")
+            detailText("再次扫描同一个二维码不会多占名额。")
         }
     }
 

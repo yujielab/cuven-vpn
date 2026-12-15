@@ -1,13 +1,11 @@
 import NetworkExtension
 import SwiftUI
 
-// The server sheet of 主屏幕 (SPEC11 §1, VISUAL11 §3.1 H7/M2): what the former 服务器 tab held, in
-// one grouped card — the primary and the alternate server as 64 pt rows (letter tile, name, role
-// and protocol, a blue ✓ on the one in use), each expanding in place to its details and its own
-// 重新扫描; the slot for adding an alternate; 扫描二维码 as a grey pill; and, apart from
-// everything else, 删除配置和密钥. Server data only ever comes from QR codes, so scanning again
-// and deleting everything are the only actions. The SaveBar sits at the bottom while a scanned
-// code waits to be saved.
+// The server sheet of 主屏幕 (APP.md): the server as a 64 pt row (letter tile, name, protocol, a
+// blue ✓ while in use) that expands in place to its details, and, apart from everything else,
+// 删除服务器. Server data only comes from QR codes, and scanning lives on 主屏幕 only (its toolbar
+// and its empty state), so deleting is the only action here. The SaveBar sits at the bottom while
+// a scanned code waits to be saved.
 
 struct ServerSheet: View {
     @EnvironmentObject private var vpn: VPNController
@@ -25,7 +23,6 @@ struct ServerSheet: View {
                     header
                     if let server = vpn.server {
                         serverList(primary: server)
-                        scanPill
                     } else if vpn.loaded {
                         empty
                     }
@@ -69,7 +66,7 @@ struct ServerSheet: View {
                         .foregroundStyle(PageColor.textSecondary)
                 }
             }
-            Text("服务器信息只来自二维码。更换服务器或更新密钥时，重新扫描即可。")
+            Text("要换服务器，在主屏幕扫描新的二维码。")
                 .font(.subheadline)
                 .foregroundStyle(PageColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -103,41 +100,12 @@ struct ServerSheet: View {
         .animation(PageMotion.adaptive(PageMotion.expand, reduceMotion), value: expanded)
     }
 
-    /// 扫描二维码 as a grey pill at the end of the list (it also stays in 主屏幕's toolbar).
-    private var scanPill: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Button {
-                router.scan(.primary)
-            } label: {
-                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
-            }
-            .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight))
-            .disabled(!vpn.canEdit)
-            .accessibilityHint(vpn.editBlockReason ?? "扫描新的二维码替换主服务器")
-            if !vpn.canEdit, let reason = vpn.editBlockReason {
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(PageColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PanelMetrics.cardPadding)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-
     private var empty: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text("还没有服务器。支持 Cuven Solomon（CUVEN1）和 Cuven Rome（ROME1）二维码，也可以从照片或截图识别。在服务器上运行一键部署脚本后，终端会显示二维码。部署时默认使用你自己的域名（--domain，自动申请受信任的证书）；只有 IP 地址时可加 --no-domain，但服务器更容易被识别。")
+            Text("还没有服务器。在主屏幕扫描二维码即可添加。")
                 .font(.subheadline)
                 .foregroundStyle(PageColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
-                router.scan(.primary)
-            } label: {
-                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
-            }
-            .buttonStyle(PagePillStyle(kind: .primary))
-            .disabled(!vpn.canEdit)
         }
         .pageCard()
     }
@@ -149,10 +117,10 @@ struct ServerSheet: View {
     private var dangerCard: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text("删除配置和密钥")
+                Text("删除服务器")
                     .font(.body)
                     .foregroundStyle(PageColor.text)
-                Text("从 iOS 移除 Cuven Solomon 的 VPN 配置，并删除钥匙串中两种协议的凭据和密钥。")
+                Text("移除 VPN 配置和这台设备上的全部密钥。")
                     .font(.subheadline)
                     .foregroundStyle(PageColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -167,7 +135,7 @@ struct ServerSheet: View {
                 .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
                 .disabled(!vpn.canDelete)
                 .accessibilityHint(vpn.deleteBlockReason ?? "")
-                .confirmationDialog("删除配置和密钥？", isPresented: $confirmsDeletion, titleVisibility: .visible) {
+                .confirmationDialog("删除服务器？", isPresented: $confirmsDeletion, titleVisibility: .visible) {
                     Button("删除", role: .destructive) {
                         Task {
                             await vpn.deleteConfiguration()
@@ -176,7 +144,7 @@ struct ServerSheet: View {
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("将移除系统 VPN 配置，并删除本应用保存的 HY2 凭据、WireGuard 私钥、预共享密钥和封装密钥；另一份改过标识符的 Cuven Solomon 保存的凭据会保留。此操作无法撤销。多设备二维码为本机生成的设备密钥也会删除；之后再扫描同一个二维码，会占用一个新的设备名额。")
+                    Text("无法撤销。之后再扫描同一个多设备二维码，会占用一个新的设备名额。")
                 }
                 if !vpn.canDelete, let reason = vpn.deleteBlockReason {
                     Text(reason)
@@ -198,8 +166,8 @@ private struct ServerSheetBanner: Equatable {
     let error: String?
 }
 
-/// One server: a 64 pt row (tile, name, 「主服务器 · 协议」, a tag, a ✓ on the one in use) that
-/// expands in place to the details and 重新扫描. Nothing shown is a secret: the endpoint, the
+/// One server: a 64 pt row (tile, name, protocol, a tag, a ✓ on the one in use) that expands in
+/// place to the details. Nothing shown is a secret: the endpoint, the
 /// certificate fingerprint and the tunnel addresses are not.
 private struct ServerSheetRow: View {
     let server: ServerDetails
@@ -225,14 +193,6 @@ private struct ServerSheetRow: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(isExpanded ? [.isSelected] : [])
             .accessibilityHint(isExpanded ? "收起详细信息" : "展开详细信息")
-            .contextMenu {
-                Button {
-                    router.scan(role)
-                } label: {
-                    Label("重新扫描", systemImage: "arrow.clockwise")
-                }
-                .disabled(!rescanEnabled)
-            }
             if isExpanded {
                 details
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -249,7 +209,7 @@ private struct ServerSheetRow: View {
                     .font(.body)
                     .foregroundStyle(PageColor.text)
                     .fixedSize(horizontal: false, vertical: true)
-                Text((role == .primary ? "主服务器 · " : "备用服务器 · ") + server.protocolTitle)
+                Text(server.protocolTitle)
                     .font(.subheadline)
                     .foregroundStyle(PageColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -309,42 +269,9 @@ private struct ServerSheetRow: View {
                 PageValueRow("隧道地址", value: redaction.value(addresses))
                     .localCopyMenu(addresses)
             }
-            rescan
-                .padding(.top, Space.xs)
         }
         .padding(.leading, PageMetrics.cardPadding + PageMetrics.letterTile + Space.s)
         .padding(.trailing, PageMetrics.cardPadding)
         .padding(.bottom, PageMetrics.cardPadding)
-    }
-
-    private var rescanEnabled: Bool {
-        vpn.canEdit
-    }
-
-    private var rescanReason: String? {
-        guard !rescanEnabled else { return nil }
-        return vpn.editBlockReason
-    }
-
-    private var rescan: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Button {
-                router.scan(role)
-            } label: {
-                PanelPillLabel("重新扫描", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
-            .disabled(!rescanEnabled)
-            .accessibilityHint(rescanReason ?? (role == .primary
-                ? "扫描新的二维码替换主服务器"
-                : "扫描新的二维码替换备用服务器"))
-            if let reason = rescanReason {
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(PageColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-        }
     }
 }

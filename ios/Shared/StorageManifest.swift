@@ -121,32 +121,53 @@ enum StorageManifest {
                         detail: "已启用模块的签名数据", holds: .modules,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         KeychainService(service: "dev.cuven.vpn.mailbox", site: .both, title: "统计中转",
-                        detail: "打开「监控」时的一次请求和回复，已加密，用完即删", holds: .setting,
+                        detail: "打开「连接详情」时的一次请求和回复，已加密，用完即删", holds: .setting,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
-                        detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.rome: written by the tunnel extension in the credential's group (ROME-CLIENT §4).
         KeychainService(service: "dev.cuven.vpn.rome-tickets", site: .app, title: "Cuven Rome 恢复票据",
-                        detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
+        // SessionTicketKeychain.hints: written by the tunnel extension in the credential's group (ServerHints).
+        KeychainService(service: "dev.cuven.vpn.server-hints", site: .app, title: "服务器提示",
+                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接。只对应当前服务器，每次连接刷新，删除服务器时删除",
+                        holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
+        // SessionTicketKeychain.alternates: written by the tunnel extension in the credential's group.
+        KeychainService(service: "dev.cuven.vpn.alternate-endpoints", site: .app, title: "备用中继地址",
+                        detail: "服务器在连接后告知的备用中继地址（IP 和端口），每次连接刷新，只对应当前服务器；删除服务器时删除",
+                        holds: .server, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ConfigurationMirrorKeychain: written by the app on every save, read by the extension only
         // when iOS starts it with a configuration that lost its providerConfiguration.
         // Version 2 adds the statistics mailbox key K and 例外规则, so it is listed as a secret: with a
         // wildcard keychain group, apps signed with the same certificate can read it.
         KeychainService(service: "dev.cuven.vpn.config-mirror", site: .app, title: "VPN 配置副本",
-                        detail: "为兼容重签名保存的一份 VPN 配置：服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用（不含连接密钥）；删除配置和密钥时删除",
+                        detail: "为兼容重签名保存的一份 VPN 配置：服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用（不含连接密钥）；删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // LastStopKeychain: written by the tunnel extension in the credential's group, for 诊断.
         KeychainService(service: "dev.cuven.vpn.last-stop", site: .app, title: "上次结束记录",
-                        detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除配置和密钥时删除",
+                        detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除服务器时删除",
                         holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
-        // ComparisonDayKeychain: in the app's own group, only while a 对比测试 runs.
-        KeychainService(service: "dev.cuven.vpn.comparison", site: .app, title: "对比测试密钥",
-                        detail: "让对比测试区分天数而不保存日期的随机密钥，结束对比时删除", holds: .secret,
-                        accessibility: .whenUnlockedThisDeviceOnly),
     ]
+
+    // MARK: Retired items (removed with 实验性功能 and 对比测试, 2026-12-09)
+
+    /// What earlier versions stored for 实验性功能 and 对比测试. `LegacyCleanup` deletes each once at the
+    /// next launch; none is written any more, so a copy left behind shows up in 本机保存的内容 as
+    /// undeclared.
+    enum Retired {
+        /// The preference that remembered the unlocked 开发者 section.
+        static let developerFlag = "cuven.developer"
+        /// 对比测试's day key: a keychain generic password of this service in the app's private group.
+        static let comparisonKeychainService = "dev.cuven.vpn.comparison"
+        /// 对比测试's record and its temporary file in Library/Application Support.
+        static let comparisonFiles = ["Comparison.json", "Comparison.json.tmp"]
+        /// VPNProfile fields dropped from the saved configuration at its next save: the experimental
+        /// switches' ids and the shaping switch.
+        static let profileFields = ["experiments", "experimentalShaping"]
+    }
 
     // MARK: Files (the app's container)
 
@@ -183,10 +204,6 @@ enum StorageManifest {
                  names: ["state.json", "history.json", "package-*.json", "index-*.json", "index-*.sig", ".tmp-*"],
                  title: "模块文件", detail: "已下载的模块、更新索引和启用记录", place: "模块文件夹", holds: .modules,
                  protection: .complete, excludedFromBackup: true),
-        // ComparisonFileStore: only while a 对比测试 runs (the lead approved it, 2026-12-02).
-        FileArea(path: "Library/Application Support", names: ["Comparison.json", "Comparison.json.tmp"],
-                 title: "对比测试的统计", detail: "所测功能的编号，两组的次数、时长、测速结果和天数，以及只有本机密钥才能核对的最近一天标记（不是日期）；不含地址或网站",
-                 place: "应用支持文件夹", holds: .setting, protection: .complete, excludedFromBackup: true),
     ]
 
     /// The app's preferences file, written by iOS for UserDefaults (the names above). It goes

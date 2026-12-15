@@ -56,8 +56,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let origin: StartOrigin =
             (options?[TunnelConfiguration.startOriginKey] as? String) == TunnelConfiguration.appStartOrigin
             ? .app : .system
-        // 对比测试's arm B, only on starts the app makes.
-        let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
             // A new configuration (after 「删除配置和密钥」): clear this container's copies first, before
             // the notifier or the start reads them (ExtensionErasure).
@@ -67,7 +65,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Smart mode's protocol counts of earlier versions (Hysteria 2 pairing) are not used.
             LegacyTransportOutcomes.remove()
             do {
-                try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
+                try self.begin(origin: origin, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
                 self.lastStop?.write(LastStopRecord(event: .startFailed, code: (error as NSError).code, at: Date()))
@@ -277,6 +275,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let failure: String?
             do {
                 try engine.switchProtocol(name)
+                // The engine keeps one 混淆强度 and one 传输方式: the new protocol's own settings.
+                try? engine.setObfuscationLevel(next.profile.obfuscationLevel.coreValue)
+                try? engine.setTransportPreference(next.profile.transportPreference.coreValue)
                 failure = nil
             } catch {
                 failure = (error as NSError).localizedDescription
@@ -315,7 +316,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func begin(origin: StartOrigin, experimentsOption: String?,
+    private func begin(origin: StartOrigin,
                        completionHandler: @escaping (Error?) -> Void) throws {
         // A re-signed install can start the extension with a configuration iOS returns without its
         // providerConfiguration, or as a plain NEVPNProtocol: the app's keychain mirror stands in
@@ -344,12 +345,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
-        // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
-        // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
-        let experiments = ExperimentalStart.coreArguments(
-            profile: profile, option: experimentsOption,
-            fallback: false)
-        let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
+        // Nothing is switched on by hand: no saved ids and no arm, so only the core's own defaults for
+        // this configuration apply.
+        // Cuven Solomon's own 模式 (标准, 智能 or 高安全) for the core, before the start; the strictest of it and
+        // the conditions below wins. A core that refuses it keeps its old behaviour, which only the
+        // conditions describe.
+        // A top-level gomobile function: its error comes back through the pointer. Not a reason to fail the start.
+        var modeError: NSError?
+        _ = MobileSetSolomonMode(ModeChoice(profile.solomonSettings).rawValue, &modeError)
+        let experimentsOn = MobileExperimentalSet("", "", ExperimentalStart.conditions(profile).joined(separator: ","))
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,
@@ -366,18 +370,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                               completion: completionHandler)
         // 隧道拥塞控制: the choice the core accepted for this session's connections.
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
-        // 对比测试 counts a connection only while the feature under test was on (ComparisonRun).
-        session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
         // Cuven Rome's resumption state is a separate item of the same kind (ROME-CLIENT §4).
         // Each protocol's item: the engine may switch between them during the session.
         let ticketGroup = KeychainCredential.accessGroup(reference: credential)
         session.tickets = ticketGroup.map { SessionTicketKeychain(accessGroup: $0) }
         session.romeTickets = ticketGroup.map { SessionTicketKeychain.rome(accessGroup: $0) }
+        session.hints = ticketGroup.map { SessionTicketKeychain.hints(accessGroup: $0) }
+        session.alternates = ticketGroup.map { SessionTicketKeychain.alternates(accessGroup: $0) }
         session.lastStop = lastStop
-        // 连接前先确认目标: the 例外网络 layer's direct relay, and Cuven Rome's flows.
-        session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
         session.wakeRedialEnabled = ExperimentalStart.isOn(ExperimentalStart.wakeRedial, in: experimentsOn)
@@ -448,7 +449,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "ipv4": true,
             "ipv6": true,
             "mtu": TunnelConfiguration.mtu,
-            "dialFirst": session.dialFirst,
+            // 连接前先确认目标 was removed from the core: never on.
+            "dialFirst": false,
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
         var error: NSError?
@@ -566,9 +568,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let wakeRedial = session.wakeRedialEnabled
-        let dialFirst = session.dialFirst
         let tickets = session.tickets
         let romeTickets = session.romeTickets
+        let hints = session.hints
+        let alternates = session.alternates
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -576,19 +579,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.enginePath = path
         worker.async {
             let connected: Bool
-            // Whether the other protocol of a 2-in-1 server was registered (never in 智能模式).
+            // Whether the other protocol of a 2-in-1 server was registered.
             var otherReady = false
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
-                // Set for both protocols: the engine may switch between them during the session.
+                // The engine holds one value of each, for the protocol in use; a live switch sets the new
+                // protocol's own (switchProtocol).
                 // 传输方式: the carrier order (Solomon over HTTPS/3; Rome: Q only / T first).
                 try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                // 连接前先确认目标 (实验性): Rome's flows are established only once CONNECT is answered.
-                engine.setDialFirst(dialFirst)
-                // 隧道拥塞控制 (实验性): only a choice the user made. With none (mode 0) the engine keeps its own
-                // default, 自动 (core/mobile defaultTunnelCC), which is what the lab measures. The engine applies it
-                // only over Solomon's HTTPS/3. Not a reason to fail the connection: an engine that refuses keeps
-                // its default.
+                // 隧道拥塞控制: only a choice the core turned on (none today: mode 0). With none the engine keeps its
+                // own default, 自动. The engine applies it only over Solomon's HTTPS/3. Not a reason to fail the
+                // connection.
                 if tunnelCC != 0 { try? engine.setTunnelCC(tunnelCC) }
                 // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
                 engine.setWakeRedial(wakeRedial)
@@ -596,13 +597,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // ignored in 高安全模式.
                 engine.setSessionTickets(tickets?.read())
                 engine.setRomeTickets(romeTickets?.read())
+                // The server's grant of the speculative first flight, kept from the last connect: without it the
+                // core never speculates.
+                MobileSetRelayGrantedSpeculative(ServerHints.decode(hints?.read()).speculativeGranted)
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
-                // Multi-pinned-IP: hand the core the relay's alternate addresses (the code's "ha" field) so its
-                // REL-A address race can fail over to them in EVERY mode — including 高安全/智能, where the
-                // endpoints stay numeric. Empty string ⇒ unchanged single-endpoint behaviour. Not a reason to fail
-                // the connection.
-                try? engine.setAlternateEndpoints(connection.profile.alternateEndpointsString)
+                // The relay's alternate addresses, as the server sent them inside the tunnel at the last connect
+                // (codes no longer carry them). Empty: the core's single-endpoint behaviour. Not a reason to
+                // fail the connection.
+                let stored = alternates?.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                try? engine.setAlternateEndpoints(stored)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 let profile = connection.profile
@@ -615,19 +619,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         otherReady = (try? engine.setSolomonParams(
                             profile.endpoint, privateKey: solomon.keys.privateKey, peerPublicKey: solomon.peerPublicKey,
                             presharedKey: solomon.keys.presharedKey ?? "", transportKey: solomon.keys.relayKey,
-                            mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN, highSecurity: profile.strict,
-                            https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
+                            mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                            highSecurity: profile.solomonSettings.strict, https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
                             certificatePin: profile.certificatePin ?? "", shaping: 0
                         )) != nil
                     }
                     try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
-                                         highSecurity: profile.strict)
+                                         highSecurity: profile.romeSettings.strict)
                 default:
                     guard let solomon = connection.solomon else { throw TunnelFailure.configuration }
-                    // Rome registered before the start (flow tracking from the first flow); never in
-                    // 智能模式, which has no Rome pairing.
-                    if let link = connection.romeLink, !profile.smartMode {
-                        otherReady = (try? engine.setRomeLink(link, highSecurity: profile.strict)) != nil
+                    // Rome registered before the start (flow tracking from the first flow), with its own
+                    // page's mode.
+                    if let link = connection.romeLink {
+                        otherReady = (try? engine.setRomeLink(link, highSecurity: profile.romeSettings.strict)) != nil
                     }
                     try engine.startWireGuard(
                         endpoint,
@@ -637,11 +641,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         transportKey: solomon.keys.relayKey,
                         mtu: Int64(TunnelConfiguration.mtu),
                         blockLAN: blockLAN,
-                        highSecurity: profile.strict,
+                        highSecurity: profile.solomonSettings.strict,
                         https3: profile.https3Camouflage,
                         serverName: profile.serverName ?? profile.host,
                         certificatePin: profile.certificatePin ?? "",
-                        shaping: profile.experimentalShaping ? 1 : 0
+                        shaping: 0
                     )
                 }
                 connected = true
@@ -1449,12 +1453,14 @@ private final class Session {
     /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 when nothing was chosen (the engine's
     /// default, 自动, is not set from here).
     var tunnelCC: Int64 = 0
-    /// The ids ExperimentalSet turned on for this session (saved ones and 对比测试's arm).
-    var experimentsOn: [String] = []
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?
     /// Where Cuven Rome's resumption state is kept.
     var romeTickets: SessionTicketKeychain?
+    /// Where what the server granted is kept between connections (`ServerHints`).
+    var hints: SessionTicketKeychain?
+    /// Where the alternate relay addresses the server sent in the tunnel are kept between connections.
+    var alternates: SessionTicketKeychain?
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
@@ -1464,13 +1470,36 @@ private final class Session {
         let solomon = current.solomon != nil ? tickets : nil
         let rome = current.romeLink != nil ? romeTickets : nil
         guard solomon != nil || rome != nil else { return nil }
+        // The grant is Cuven Solomon's: read it only while a Solomon session is the live one.
+        let solomonLive = current.solomon != nil && current.profile.transport != .rome
+        let hints = solomonLive ? hints : nil
+        let alternates = solomonLive ? alternates : nil
         return { engine in
             solomon?.save(engine.sessionTickets())
             rome?.save(engine.romeTickets())
+            if let alternates {
+                // "" means the server has none: clear what was kept. An error (no carrier yet, or the feature
+                // off) keeps it.
+                // A gomobile method returning a non-optional string: Swift does not import it as throwing, so its
+                // error comes back through the pointer.
+                var learnedError: NSError?
+                let learned = engine.learnedAlternateEndpoints(&learnedError)
+                if learnedError == nil, learned.utf8.count <= 512 {
+                    alternates.save(learned.isEmpty ? nil : Data(learned.utf8))
+                }
+            }
+            if let hints {
+                // Only a grant is written: the engine also answers false while no carrier is up (as at a stop),
+                // which says nothing about the server. A server that stops granting simply refuses the first
+                // flight, and the core falls back.
+                var kept = ServerHints.decode(hints.read())
+                if !kept.speculativeGranted, engine.relayGrantedSpeculative() {
+                    kept.speculativeGranted = true
+                    hints.save(kept.encoded)
+                }
+            }
         }
     }
-    /// 连接前先确认目标 (实验性), as the core accepted it for this session.
-    var dialFirst = false
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
     var earlySettingsEnabled = false
     /// 唤醒后立即重连 is on for this connection (ExperimentalSet's result).
@@ -1691,7 +1720,6 @@ private final class Session {
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
             tunnelCC: tunnelCC,
-            experiments: experimentsOn,
             shield: shield,
             shieldWanted: shieldWanted,
             running: running,
@@ -1716,7 +1744,7 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
 
     static let errorDomain = TunnelConfiguration.tunnelErrorDomain
     var errorCode: Int { rawValue }
-    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "隧道错误。"] }
+    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? LastStopRecord.plainFailureText(0)] }
 
     /// A network or server problem, which a later attempt can get past. Configuration, credential
     /// and routing errors stay until the configuration changes.
@@ -1729,20 +1757,8 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
         }
     }
 
-    var errorDescription: String? {
-        switch self {
-        case .configuration: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
-        case .resolution: "无法解析 VPN 服务器地址。"
-        case .connection: "无法连接 VPN 服务器，请检查地址、凭据和服务端配置。"
-        case .settings: "无法应用系统 VPN 路由或 DNS 设置。"
-        case .disconnected: "VPN 连接已断开，且无法恢复。"
-        case .packetFormat: "隧道核心返回了无效的数据包。"
-        case .cancelled: "VPN 连接已取消。"
-        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven Solomon 中重新保存。"
-        case .keychainAccess:
-            "隧道扩展读不到钥匙串中的连接密钥。主应用和隧道扩展的 keychain-access-groups 可能不一致，请用同一个组重新签名两者。"
-        }
-    }
+    /// The reason 主屏幕 shows (VPNController.showLastDisconnectError); the same words as the 「上次结束」 card.
+    var errorDescription: String? { LastStopRecord.plainFailureText(rawValue) }
 }
 
 /// What a start failure means for the status notice (DESIGN5-notify §1.3); nil when there is

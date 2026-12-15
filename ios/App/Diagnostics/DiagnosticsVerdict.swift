@@ -132,7 +132,7 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         }
     }
 
-    static let reSignedConnectedLine = "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；监控、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。"
+    static let reSignedConnectedLine = "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；连接详情、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。"
 
     var line: String {
         switch self {

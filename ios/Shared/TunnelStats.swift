@@ -102,10 +102,6 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
     /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
     var wakes: Wakes? = nil
-    /// The 实验性功能 ids ExperimentalSet turned on for this session (saved and 对比测试's arm), so
-    /// 对比测试 counts a connection only while the feature under test ran; nil from an extension that
-    /// predates it. Feature ids only, never kept by the app.
-    var experiments: [String]? = nil
     /// The core's last recovered panic (MobileLastPanic, sanitized by the core: no addresses), at most
     /// `maxCorePanic` characters; nil when there was none.
     var corePanic: String? = nil
@@ -174,7 +170,7 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     }
 
     /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
-    static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
+    static let serverIPBlockedText = "服务器的 IP 可能被封锁了。请让管理员更换 IP，或换一台服务器。"
 
     struct HTTP3Packets: Codable, Equatable, Sendable {
         let datagrams: Int64
@@ -596,8 +592,6 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var tunnelCC: Int64 = 0
     /// Solomon wakes and their redials (`TunnelStatsSnapshot.wakes`).
     var wakes: TunnelStatsSnapshot.Wakes? = nil
-    /// The 实验性功能 ids on for the session (`TunnelStatsSnapshot.experiments`).
-    var experiments: [String]? = nil
     /// hs's MobileLastPanic: the core's last recovered panic, sanitized (no addresses); nil when none.
     var corePanic: String? = nil
     var corePanicMinute: Int64? = nil
@@ -678,7 +672,6 @@ extension TunnelStatsSnapshot {
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
             privacy: privacy,
             wakes: facts.wakes,
-            experiments: facts.experiments,
             corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
             corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),

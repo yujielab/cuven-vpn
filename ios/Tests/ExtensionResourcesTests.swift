@@ -92,13 +92,13 @@ final class ExtensionResourcesTests: XCTestCase {
         XCTAssertEqual(relayed.reading, .figures(memory))
         XCTAssertEqual(relayed.source, .monitor)
         XCTAssertEqual(relayed.readAt, earlier)
-        XCTAssertTrue(relayed.detail.contains("来自「监控」"))
+        XCTAssertTrue(relayed.detail.contains("来自「连接详情」"))
 
         // Nothing at all: say why, and point to 监控 when the signature refuses messages.
         let refused = ExtensionResources.make(connected: true, reply: .failure(.noReply), monitor: nil,
                                               refused: true, now: now)
         XCTAssertEqual(refused.reading, .unreadable(.noReply, refused: true))
-        XCTAssertEqual(refused.headline, "打开「监控」后可见")
+        XCTAssertEqual(refused.headline, "打开「连接详情」后可见")
         let slow = ExtensionResources.make(connected: true, reply: .failure(.timedOut), monitor: nil,
                                            refused: false, now: now)
         XCTAssertEqual(slow.headline, "暂时读不到隧道扩展的数据")
