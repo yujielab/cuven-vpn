@@ -36,6 +36,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
 	"idle-sampler":    &idleSampler,  // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
+	"rc-unpadded":     &rcUnpadded,   // no envelope padding on a backlogged reliable stream (reliable.go)
 	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
 
