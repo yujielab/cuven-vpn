@@ -558,6 +558,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				junk:          cfg.InitialJunk,
 				ackDecimation: carrierAckDecimation(cfg),
 				trm:           m.trm.wanted,
+				innerIdle:     m.innerIdle,
+				innerWait:     m.waitInner,
 				flight:        flight,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,

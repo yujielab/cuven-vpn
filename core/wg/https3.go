@@ -94,6 +94,11 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// innerIdle and innerWait are the tunnel's idle state for samplers that must not wake an idle tunnel (R21
+	// mobile-10, careful_resume.go): innerIdle reports local idle, innerWait blocks until an inner packet (false
+	// when done closes). nil: the sampler never parks.
+	innerIdle func() bool
+	innerWait func(done <-chan struct{}) bool
 	// ackDecimation is quic-go patch 28 for this carrier (Config.QUICAckDecimation or SetQUICAckDecimation).
 	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
@@ -359,6 +364,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	var resume *carrierResume
 	if CarefulResume() {
 		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
+		resume.idle, resume.wait = opts.innerIdle, opts.innerWait
 		resume.configure(quicConfig)
 	}
 	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
