@@ -176,3 +176,101 @@ func TestGatedFECRealTimeAlone(t *testing.T) {
 		t.Fatalf("%d of 500 missing, %d corrupt", missing, p.bad)
 	}
 }
+
+// TestGatedFECIdleTicks: a paused session that stops sending arms no more ticks. Sources from before the pause stay
+// pending in the encoder (the pause makes no repair for them), and their unspent forced-burst credit kept the 10 ms
+// tick re-arming until fecIdle, a minute of 100 wakeups a second on a phone after every transfer.
+func TestGatedFECIdleTicks(t *testing.T) {
+	p := newGatedFECPair(t)
+	p.lane(false, 0.10)
+	p.send(t, 0, 2000, 4, time.Millisecond) // repairs run: the encoder holds pending sources
+	if p.a.Level() == 0 {
+		t.Fatal("repairs never started")
+	}
+	p.lane(true, 0.10)
+	p.send(t, 2000, 2400, 4, time.Millisecond)
+	time.Sleep(3 * time.Second) // past the last arrivals, reports and judgements
+	armed := 0
+	for range 100 {
+		p.a.mu.Lock()
+		if p.a.armed && !p.a.idleWait {
+			armed++
+		}
+		p.a.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if armed != 0 {
+		t.Fatalf("a paused, idle session had a tick armed in %d of 100 samples", armed)
+	}
+}
+
+// gatedWriter is a carrier's writer as it drives its gate: Took for each envelope it takes, with what still waits
+// in its send queue, and Waiting each time it finds the queue empty before it blocks.
+type gatedWriter struct {
+	lane   *GatedLane
+	state  GatedState
+	now    time.Time
+	stats  GatedStats
+	unsent int
+}
+
+func newGatedWriter() *gatedWriter {
+	w := &gatedWriter{now: time.Unix(1_700_000_000, 0)}
+	w.lane = NewGatedLane(func() GatedStats { return w.stats }, func() int { return w.unsent }, &w.state)
+	return w
+}
+
+// bulk sends for d as a sender the connection holds back, at 10 % loss: the queue never empties, and on the stream
+// lane the stream stays at its backlog bound.
+func (w *gatedWriter) bulk(d time.Duration) (stream bool) {
+	for end := w.now.Add(d); w.now.Before(end); {
+		w.now = w.now.Add(time.Millisecond)
+		w.stats.Sent += 2
+		w.stats.Lost = w.stats.Sent / 10
+		w.unsent = 16 << 10
+		stream = w.lane.Took(w.now, 5)
+	}
+	return stream
+}
+
+// TestGatedLaneOpensAfterTransfer: a bulk transfer on a lossy path goes to the stream; when it ends the writer
+// waits with an empty queue, and the gate opens through the idle time: the published state after GatedIdleOpen, and
+// the first envelope of whatever comes next rides a DATAGRAM. (The last envelope of a transfer sees a full stream,
+// and that reading used to stand for all the idle time after it.)
+func TestGatedLaneOpensAfterTransfer(t *testing.T) {
+	w := newGatedWriter()
+	if w.bulk(time.Second) {
+		t.Fatal("on the stream after 1 s of backlog")
+	}
+	if !w.bulk(2*time.Second) || !w.state.onAt(w.now) {
+		t.Fatal("bulk at 10 % loss for 3 s is not on the stream")
+	}
+	// A short gap inside the transfer (the queue empties for a moment) does not move it.
+	w.lane.Waiting(w.now)
+	w.now = w.now.Add(300 * time.Millisecond)
+	if !w.state.onAt(w.now) || !w.bulk(time.Second) {
+		t.Fatal("a 300 ms gap moved the transfer off the stream")
+	}
+	// The transfer ends: the last envelope left the stream full, then the writer waits.
+	w.lane.Waiting(w.now)
+	w.unsent = 0
+	if !w.state.onAt(w.now.Add(time.Second)) {
+		t.Fatal("the published gate opened 1 s after the transfer, before the meter would")
+	}
+	if w.state.onAt(w.now.Add(GatedIdleOpen)) {
+		t.Fatal("the published gate is still closed after GatedIdleOpen idle")
+	}
+	w.now = w.now.Add(5 * time.Second)
+	w.stats.Sent++
+	if w.lane.Took(w.now, 0) {
+		t.Fatal("the first envelope 5 s after the transfer rode the stream")
+	}
+	if paused, loss := w.state.Paused(); paused || loss < 0.05 {
+		t.Fatalf("after the transfer: paused %v, loss %.3f; want open with the transfer's loss for the repair seed", paused, loss)
+	}
+	var none *GatedLane
+	none.Waiting(w.now)
+	if none.Took(w.now, 9) {
+		t.Fatal("a nil lane is the stream")
+	}
+}

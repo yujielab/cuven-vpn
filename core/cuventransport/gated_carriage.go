@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"math"
 	"sync/atomic"
+	"time"
 
 	"github.com/quic-go/quic-go"
 
@@ -53,25 +54,98 @@ func NewGatedMeter() *GatedMeter { return gatemeter.New() }
 // GatedState is a writer's gate as the session's other senders read it: loss repair and flow-start copies stop
 // while the session's data rides the stream (QUIC recovers its loss, so a repair or a copy there is spent bytes
 // and a second lane's shape for nothing). The zero value is an open gate.
+//
+// The writer decides the lane only when it takes an envelope, so a reading from a writer that has been idle is
+// stale: after GatedIdleOpen without an envelope it reads open, as the meter would decide at the next one.
 type GatedState struct {
 	on   atomic.Bool
 	loss atomic.Uint64 // math.Float64bits
+	idle atomic.Int64  // Unix nanoseconds since the writer waits with an empty queue; 0: it is sending
 }
 
-// Set records the writer's lane and its meter's loss.
+// GatedIdleOpen is the idle time after which a closed gate reads open: the meter's own off time (seven intervals
+// without backlog).
+const GatedIdleOpen = 7 * gatemeter.Interval
+
+// Set records the writer's lane and its meter's loss, at an envelope.
 func (s *GatedState) Set(on bool, loss float64) {
 	if s.on.Load() != on {
 		s.on.Store(on)
 	}
+	if s.idle.Load() != 0 {
+		s.idle.Store(0)
+	}
 	s.loss.Store(math.Float64bits(loss))
 }
 
+// Idle records that the writer waits with an empty queue from now on.
+func (s *GatedState) Idle(now time.Time) {
+	if s.idle.Load() == 0 {
+		s.idle.Store(now.UnixNano())
+	}
+}
+
 // On reports whether data rides the stream now.
-func (s *GatedState) On() bool { return s.on.Load() }
+func (s *GatedState) On() bool { return s.onAt(time.Now()) }
+
+func (s *GatedState) onAt(now time.Time) bool {
+	if !s.on.Load() {
+		return false
+	}
+	idle := s.idle.Load()
+	return idle == 0 || now.UnixNano()-idle < int64(GatedIdleOpen)
+}
 
 // Paused is FECSession.SetRepairGate's function: On, and the loss the gate measured.
 func (s *GatedState) Paused() (bool, float64) {
-	return s.on.Load(), math.Float64frombits(s.loss.Load())
+	return s.On(), math.Float64frombits(s.loss.Load())
+}
+
+// GatedLane is a writer's gate: its meter, the lane it last chose and the state it publishes. Both writers (the
+// relay's download, the client's upload) drive it the same way, and the tests drive it as they do. Not safe for
+// concurrent use; State is.
+type GatedLane struct {
+	meter  *GatedMeter
+	stats  func() GatedStats
+	stream func() int // the request stream's unsent bytes
+	state  *GatedState
+	on     bool
+}
+
+// NewGatedLane returns a writer's gate, open. stats reads the connection's packet counters, unsent the request
+// stream's unsent bytes; state is where the lane is published.
+func NewGatedLane(stats func() GatedStats, unsent func() int, state *GatedState) *GatedLane {
+	return &GatedLane{meter: NewGatedMeter(), stats: stats, stream: unsent, state: state}
+}
+
+// Took is called for each envelope the writer took, with the data envelopes still waiting in its send queue, and
+// reports the envelope's lane: true for the stream. A nil lane is never the stream.
+//
+// The sender's own state (internal/gatemeter): on the stream lane its unsent bytes, on the DATAGRAM lane a send
+// queue that is not empty although the writer just took from it.
+func (l *GatedLane) Took(now time.Time, queued int) bool {
+	if l == nil {
+		return false
+	}
+	busy := queued > 0
+	if l.on {
+		busy = l.stream() >= GatedStreamBusy
+	}
+	l.meter.Busy(now, busy)
+	l.on = l.meter.Reliable(now, l.stats)
+	l.state.Set(l.on, l.meter.Loss())
+	return l.on
+}
+
+// Waiting is called when the writer is about to wait with an empty send queue: it is not busy from now on, whatever
+// the last envelope saw (on the stream lane the last envelopes of a transfer leave unsent bytes behind, and without
+// this the gate stayed closed through the idle time after it).
+func (l *GatedLane) Waiting(now time.Time) {
+	if l == nil {
+		return
+	}
+	l.meter.Busy(now, false)
+	l.state.Idle(now)
 }
 
 // ConnGatedStats reads conn's packet counters for a GatedMeter.
