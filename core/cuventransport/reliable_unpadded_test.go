@@ -30,10 +30,15 @@ func (c *backlogConn) send(envelope []byte) error {
 	return nil
 }
 
-// R21 loss-8: the relay seals a stream-borne Data envelope at its own size only while the reliable stream is
+// R21 loss-8 (held, off by default): with the switch on the relay seals a stream-borne Data envelope at its own size only while the reliable stream is
 // backlogged. With the stream idle the sizes are the size policy's, as before; a message short enough to stay a
-// DATAGRAM keeps its padding whatever the backlog; the kill-switch restores the padding.
+// DATAGRAM keeps its padding whatever the backlog. The switch is off by default (held): then nothing changes.
 func TestRelaySealsUnpaddedOnlyWhenBacklogged(t *testing.T) {
+	if ReliableUnpadded() {
+		t.Fatal("rc-unpadded is on by default: it is held until its tell is measured")
+	}
+	SetReliableUnpadded(true)
+	t.Cleanup(func() { SetReliableUnpadded(false) })
 	codec := v4Pair(t, false)
 	const inner = 1280
 	bare := inner + codec.Overhead()
@@ -96,13 +101,12 @@ func TestRelaySealsUnpaddedOnlyWhenBacklogged(t *testing.T) {
 		}
 	}
 
-	reliableUnpaddedOff.Store(true)
-	t.Cleanup(func() { reliableUnpaddedOff.Store(false) })
+	SetReliableUnpadded(false) // the default: held
 	off := &backlogConn{backlogged: true}
 	send(off, inner)
 	for _, size := range off.stream {
 		if size == bare || !bucket(size) {
-			t.Fatalf("rc-unpadded off: an envelope of %d bytes under backlog", size)
+			t.Fatalf("the default (off): an envelope of %d bytes under backlog", size)
 		}
 	}
 }

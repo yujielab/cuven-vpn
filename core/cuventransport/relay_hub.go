@@ -484,9 +484,9 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 		// length there (as the client does).
 		room = MaxDatagramSize
 	}
-	if kind == Data && len(data) > ReliableMin() && !reliableUnpaddedOff.Load() {
-		// R21 loss-8 (reliable_unpadded.go): on a backlogged reliable stream the packets are full whatever the
-		// envelope's padding, so it is sealed at its own size.
+	if kind == Data && len(data) > ReliableMin() && ReliableUnpadded() {
+		// R21 loss-8, held (reliable_unpadded.go, off by default): on a backlogged reliable stream the packets are
+		// full whatever the envelope's padding, so it is sealed at its own size.
 		if b, ok := s.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
 			room = len(data) + s.codec.Overhead()
 		}

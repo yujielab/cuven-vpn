@@ -21,12 +21,16 @@ func (c *backlogCarrier) writeReliable(envelope []byte, _ sendq.Tag) bool {
 	return true
 }
 
-// R21 loss-8, the client's half: a Data envelope bound for the reliable stream is sealed at its own size only while
-// the stream is backlogged. With the stream idle its sizes are the size policy's, as before; a message short enough
-// to stay a DATAGRAM keeps its padding; "rc-unpadded" in CUVEN_LAB_OFF restores the padding.
+// R21 loss-8 (held, off by default), the client's half, which acts only on a carrier that sends its upload as
+// capsules (the lab's reliable-carriage switch): with the switch on a Data envelope bound for the reliable stream is
+// sealed at its own size only while the stream is backlogged. With the stream idle its sizes are the size policy's, as before; a message short enough
+// to stay a DATAGRAM keeps its padding; off, the default, nothing changes.
 func TestClientSealsUnpaddedOnlyWhenBacklogged(t *testing.T) {
-	t.Cleanup(func() { applyBuiltins("") })
-	applyBuiltins("")
+	if cuventransport.ReliableUnpadded() {
+		t.Fatal("rc-unpadded is on by default: it is held until its tell is measured")
+	}
+	cuventransport.SetReliableUnpadded(true)
+	t.Cleanup(func() { cuventransport.SetReliableUnpadded(false) })
 	codec, err := cuventransport.NewHTTPS3CodecV4Session(bytesOf(7, cuventransport.KeySize),
 		cuventransport.TLSSession{HandshakeComplete: true, Version: 0x0304, NegotiatedProtocol: "h3",
 			ExportKeyingMaterial: func(string, []byte, int) ([]byte, error) { return bytesOf(1, 32), nil }}, 4, false)
@@ -77,13 +81,10 @@ func TestClientSealsUnpaddedOnlyWhenBacklogged(t *testing.T) {
 		}
 	}
 
-	applyBuiltins("rc-unpadded")
-	if rcUnpadded.Load() {
-		t.Fatal("CUVEN_LAB_OFF=rc-unpadded left the switch on")
-	}
+	cuventransport.SetReliableUnpadded(false) // the default: held
 	for _, size := range send(true, inner).stream {
 		if size == bare || !bucket(size) {
-			t.Fatalf("rc-unpadded off: an envelope of %d bytes under backlog", size)
+			t.Fatalf("the default (off): an envelope of %d bytes under backlog", size)
 		}
 	}
 }
