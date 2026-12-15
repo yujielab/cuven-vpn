@@ -59,10 +59,11 @@ type Session struct {
 	supWake   chan struct{}
 	// silence and pingDraw are a test's idle keepalive and ping gap draws; nil otherwise.
 	silence, pingDraw func() time.Duration
-	pathReset         time.Time   // the last path change that reset the backoff (at most one per pathResetEvery)
-	pathBypass        bool        // that path change was not yet used: the next re-attach skips the backoff
-	qSeen             atomic.Bool // carrier Q carried the session on this network (recover-return-q, recover.go)
-	qTried            atomic.Bool // an early carrier Q went unheard and T took over: QUIC is untried here, not blocked
+	pathReset         time.Time    // the last path change that reset the backoff (at most one per pathResetEvery)
+	pathBypass        bool         // that path change was not yet used: the next re-attach skips the backoff
+	qSeen             atomic.Bool  // carrier Q carried the session on this network (recover-return-q, recover.go)
+	qTried            atomic.Bool  // an early carrier Q went unheard and T took over: QUIC is untried here, not blocked
+	qTriedLeft        atomic.Int32 // the return tries left on qTried's account, for the network and not per attachment
 	qProofMu          sync.Mutex
 	qProof            chan struct{} // closed once QUIC is shown to work on this network while T carries the session
 	qSpare            *spareQ       // the race's losing Q connection, kept for returnToQ (cold-keep-q); under qProofMu
@@ -177,7 +178,11 @@ func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (
 		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
 		if slices.Contains(carrierOrder(&s.cfg), CarrierT) {
 			only = CarrierT
-			s.qTried.Store(true) // silence on a 0-RTT flight is a lost flight as often as a block: returnToQ tries
+			// Silence on a 0-RTT flight is a lost flight as often as a block: returnToQ tries, returnTries times
+			// in all for this mark, however many T attachments follow (recover.go).
+			if !s.qTried.Swap(true) {
+				s.qTriedLeft.Store(returnTries)
+			}
 		}
 		ticket, _, _ = s.tickets.Take()
 		a, err = s.attachWith(ctx, ticket, nil, wantNew, only, gate)

@@ -568,3 +568,75 @@ func TestColdReturnIgnoresTheOldPathsQ(t *testing.T) {
 		t.Fatalf("dials %v, carrier %v: want the race's two dials and T", ks, r.s.Stats().Carrier)
 	}
 }
+
+// An unheard 0-RTT flight buys returnTries tries on Q for the network, not for every T attachment: on a network
+// that does block QUIC the tries stop after returnTries in all, however often carrier T is re-attached.
+func TestUnheardTriesBoundedPerNetwork(t *testing.T) {
+	exp.Set("recover-return-q=100")
+	t.Cleanup(func() { exp.Set("") })
+	savedMemory := carrierMemory
+	carrierMemory = &netpath.CarrierMemory{}
+	t.Cleanup(func() { carrierMemory = savedMemory })
+	link, _ := testLink(t)
+	early := unheardQ{earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}}
+	var mu sync.Mutex
+	qTries, dial := 0, 0
+	ts := make(chan *fakeCarrier, 8)
+	saved := dialRace
+	dialRace = func(_ context.Context, cfg *Config, _ tls.ClientSessionCache, _ *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dial++
+		if dial == 1 {
+			return early, nil
+		}
+		if slices.Equal(carrierOrder(cfg), []CarrierKind{CarrierQ}) {
+			qTries++
+			return nil, errQ // QUIC is blocked here: every return try fails
+		}
+		tc := newFakeCarrier()
+		ts <- tc
+		return tc, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	tries := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return qTries
+	}
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	onT := func() *fakeCarrier {
+		t.Helper()
+		select {
+		case tc := <-ts:
+			select {
+			case ctrl := <-tc.opened:
+				answer(ctrl, http.StatusOK)
+				go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			case <-time.After(5 * time.Second):
+				t.Fatal("no session request on T")
+			}
+			return tc
+		case <-time.After(10 * time.Second):
+			t.Fatal("carrier T was not dialed")
+			return nil
+		}
+	}
+	// Three T attachments in a row, each cut after its first two tries (100 and 200 ms after its install).
+	for range 3 {
+		tc := onT()
+		before := tries()
+		waitFor(t, 5*time.Second, func() bool { return tries() >= min(before+2, returnTries) })
+		_ = tc.Close()
+	}
+	last := onT()
+	defer last.Close()
+	// The fourth attachment has nothing left: 2 + 2 + 2 tries were the network's six.
+	time.Sleep(time.Second)
+	if n := tries(); n != returnTries {
+		t.Fatalf("%d return tries on Q across four T attachments, want %d in all", n, returnTries)
+	}
+}
