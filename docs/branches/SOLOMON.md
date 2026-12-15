@@ -42,11 +42,14 @@ emulation, few runs). The single final run decides every cell.
 R20 (SGT 12/15, r18 latency's branch, unit tests only):
 
 - TCP 加速's early stream window is built in (wg builtin "early-window", `mobile.SetTCPTermEarlyWindow`): a response
-  over 64 KiB waits one round trip less. No lab figure of its own.
+  over 64 KiB waits one round trip less. No lab figure of its own. An ordinary open is on an authorized carrier; a
+  speculative open raises the window on a connection whose carrier request is still unanswered (pin-authenticated
+  server, relay key not yet shown).
 - solcc takes `qcap` / `qcap=N` (the queue cap). Not built in: over drain+confirm the simulator shows no gain and a
   slightly longer queue with ACK bursts (docs/research/SOLOMON-CC.md). The final run can compare the two rows.
-- The speculative first flight is built in at both ends, but the iOS app never calls
-  `MobileSetRelayGrantedSpeculative` or reads `Engine.RelayGrantedSpeculative`, so it never arms in the app.
+- The speculative first flight is built in at both ends. The app keeps the relay's grant per server (ServerHints,
+  445bc03) and app-next 51e7020 adds the `SetSpeculativeFirstFlight(true)` call that was missing (lead, 12/15;
+  neither commit is on 79cf13a6, whose ios/ tree has no such call).
 
 The usage rules and the single final lab run apply as for Rome.
 
