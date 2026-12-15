@@ -267,10 +267,12 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		return nil, err
 	}
 	if q.armFlowCopy(time.Now()) {
-		// The request and the flow's first bytes leave twice more (core/rome/flowcopy; quic-go patch 38). Before
-		// the first write.
+		// The flow's start leaves in at most Copies more packets, each one frame with the stream's first bytes sent
+		// by then: the request, and the flow's first bytes when they follow within the spacing (core/rome/flowcopy;
+		// quic-go patch 38). Before the first write.
 		str.SetRepeat(flowcopy.Below, cuventransport.FlowDupSpacing, flowcopy.Busy)
 		str.SetRepeatCopies(flowcopy.Copies)
+		str.SetRepeatWhole(true)
 		flowcopy.ClientArmed.Add(1)
 	}
 	if err := str.SendRequestHeader(req); err != nil {
