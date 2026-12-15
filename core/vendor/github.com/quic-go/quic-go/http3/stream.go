@@ -57,6 +57,7 @@ type Stream struct {
 	missingHeader bool // set until the response header was written: DATA frames can't be written before it
 
 	deferHeaders bool // Cuven: patch 43 (SetDeferFrameHeaders)
+	keptPayload  bool // Cuven: patch 56: the current Write is WriteKept
 }
 
 func newStream(
@@ -342,7 +343,7 @@ func (s *Stream) continueDataFrame(b []byte) (int, error) {
 		}
 		s.frameHeader = s.frameHeader[:0]
 	}
-	n, err := s.writeUnframed(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
+	n, err := s.writePayload(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
 	s.bytesUnwrittenInFrame -= uint64(n)
 	return n, err
 }
@@ -611,6 +612,14 @@ func (s *RequestStream) UnsentBytes() int { return s.str.UnsentBytes() }
 func (s *RequestStream) RaiseReceiveWindow(stream, conn uint64) {
 	s.str.RaiseReceiveWindow(stream, conn)
 }
+
+// Cuven: patch 38. SetRepeat is [quic.SendStream.SetRepeat] on the request stream.
+func (s *RequestStream) SetRepeat(below int, spacing func() time.Duration, busy int) {
+	s.str.QUICStream().SetRepeat(below, spacing, busy)
+}
+
+// Cuven: patch 38. SetRepeatCopies is [quic.SendStream.SetRepeatCopies] on the request stream.
+func (s *RequestStream) SetRepeatCopies(n int) { s.str.QUICStream().SetRepeatCopies(n) }
 
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).
 //

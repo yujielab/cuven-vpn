@@ -52,6 +52,14 @@ func (s *uniStreamSender) onHasStreamControlFrame(id protocol.StreamID, str stre
 	s.onHasStreamControlFrameImpl(id, str)
 }
 
+// bytesSentSoFar forwards the connection's bytes sent for patch 38's busy rule (Cuven); 0 when the sender keeps none.
+func (s *uniStreamSender) bytesSentSoFar() uint64 {
+	if c, ok := s.streamSender.(repeatSent); ok {
+		return c.bytesSentSoFar()
+	}
+	return 0
+}
+
 var _ streamSender = &uniStreamSender{}
 
 type Stream struct {
@@ -151,6 +159,17 @@ func (s *Stream) Peek(b []byte) (int, error) {
 func (s *Stream) Write(p []byte) (int, error) {
 	return s.sendStr.Write(p)
 }
+
+// SetRepeat is [SendStream.SetRepeat] (Cuven: patch 38).
+func (s *Stream) SetRepeat(below int, spacing func() time.Duration, busy int) {
+	s.sendStr.SetRepeat(below, spacing, busy)
+}
+
+// SetRepeatCopies is [SendStream.SetRepeatCopies] (Cuven: patch 38).
+func (s *Stream) SetRepeatCopies(n int) { s.sendStr.SetRepeatCopies(n) }
+
+// WriteKept is [SendStream.WriteKept] (Cuven: patch 56).
+func (s *Stream) WriteKept(p []byte) (int, error) { return s.sendStr.WriteKept(p) }
 
 // WriteDeferred queues p without waking the sender (Cuven: patch 43). See [SendStream.WriteDeferred].
 func (s *Stream) WriteDeferred(p []byte) (int, error) {

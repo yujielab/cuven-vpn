@@ -1,10 +1,13 @@
 package mobile
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // modeConfig is what a Cuven Solomon start over HTTPS/3 runs, from the same calls solomonSpec makes.
@@ -133,4 +136,56 @@ func ccLabel(cc int64) string {
 		return name
 	}
 	return "auto"
+}
+
+// Exercise the config handed to the real transport. A legacy 智能 start
+// also passes highSecurity=true, but shares none of 高安全's stream delay.
+func TestSolomonReliableDownload(t *testing.T) {
+	t.Cleanup(func() { _ = SetSolomonMode(""); ExperimentalSet("", "", "") })
+	for _, tc := range []struct {
+		name, mode, conditions string
+		strict, https, want    bool
+	}{
+		{"legacy 高安全", "", "cuven,https3,high", true, true, true},
+		{"legacy 智能", "", "cuven,https3,smart", true, true, false},
+		{"高安全", "high", "cuven,https3", false, true, true},
+		{"智能", "smart", "cuven,https3", true, true, false},
+		{"标准", "standard", "cuven,https3", false, true, false},
+		{"strictest wins", "smart", "cuven,https3,high", true, true, true},
+		{"raw UDP", "high", "cuven,rawudp,high", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(wg.LabOffEnv, "")
+			if err := SetSolomonMode(tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			ExperimentalSet("", "", tc.conditions)
+			var got wg.Config
+			hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+				got = cfg
+				return &recordingTunnel{}, nil
+			})
+			start := func(want bool) {
+				t.Helper()
+				engine := NewEngine()
+				defer engine.Stop()
+				if err := engine.StartWireGuard("relay.example:443", "private", "public", "psk", "relay", 1380,
+					false, tc.strict, tc.https, "relay.example", "", 0); err != nil {
+					t.Fatal(err)
+				}
+				if got.ReliableDownload != want {
+					t.Errorf("ReliableDownload = %v, want %v", got.ReliableDownload, want)
+				}
+				if want && (got.TunnelCC != wg.TunnelCCNewReno || got.CCChooser != nil ||
+					got.TCPTermination || got.UDPTermination || !got.PQEarlyIfGranted || !got.PQInCarrierOnly) {
+					t.Error("reliable download changed 高安全 upload, termination or key rotation")
+				}
+			}
+			start(tc.want)
+			if tc.want {
+				t.Setenv(wg.LabOffEnv, "rc")
+				start(false)
+			}
+		})
+	}
 }

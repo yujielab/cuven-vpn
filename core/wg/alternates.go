@@ -250,10 +250,11 @@ type altGate struct {
 	timed    bool  // the suspicion window passed
 	firstErr error // the primary's first error, the race's result when the alternates were held
 	// rank is each alternate's turn; turns[k] closes when turn k may dial.
-	rank   map[netip.AddrPort]int
-	turns  []chan struct{}
-	turned []sync.Once
-	timers []*time.Timer
+	rank    map[netip.AddrPort]int
+	turns   []chan struct{}
+	turned  []sync.Once
+	timer   *time.Timer // advances from a dial that has actually started
+	stopped bool
 }
 
 // altStagger is the gap between two alternates' turns (jittered).
@@ -275,13 +276,6 @@ func (g *altGate) openNow() {
 		g.allowed = g.take()
 		if g.allowed && len(g.turns) > 0 {
 			g.release(0)
-			var after time.Duration
-			g.mu.Lock()
-			for k := 1; k < len(g.turns); k++ {
-				after += jitter(altStagger)
-				g.timers = append(g.timers, time.AfterFunc(after, func() { g.release(k) }))
-			}
-			g.mu.Unlock()
 		}
 		close(g.open)
 	})
@@ -294,12 +288,13 @@ func (g *altGate) release(k int) {
 	}
 }
 
-// stop ends the turns' timers.
+// stop disarms the last timer and prevents a late worker from arming another.
 func (g *altGate) stop() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, t := range g.timers {
-		t.Stop()
+	g.stopped = true
+	if g.timer != nil {
+		g.timer.Stop()
 	}
 }
 
@@ -351,10 +346,24 @@ func (g *altGate) wait(ctx context.Context, alternate netip.AddrPort) bool {
 	}
 	select {
 	case <-g.turns[k]:
-		return ctx.Err() == nil
 	case <-ctx.Done():
 		return false
 	}
+	// raceAddresses staggers workers independently of the gate's order.
+	// Measure the interval from this worker taking its turn. Timers armed
+	// at open could all expire before the first worker even got here.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped || ctx.Err() != nil {
+		return false
+	}
+	if g.timer != nil {
+		g.timer.Stop() // an earlier failure may have handed us the turn
+	}
+	if k+1 < len(g.turns) {
+		g.timer = time.AfterFunc(jitter(altStagger), func() { g.release(k + 1) })
+	}
+	return true
 }
 
 // alternateFailed lets the next turn dial at once.
@@ -379,12 +388,17 @@ func (m *carrierManager) connectAlternateRace(ctx context.Context, primary, alts
 			stop := time.AfterFunc(m.altSuspicion(), gate.suspicionPassed)
 			defer stop.Stop()
 		}
-		// Primary candidates keep their order; alternates go last. raceAddresses' family interleave keeps the first
-		// address first; an alternate started early only waits at the gate.
-		all := append(slices.Clone(primary), alts...)
+		// Start alternate workers in turn order so the first one doesn't
+		// wait behind later turns. Family interleaving may still reorder
+		// them, so the gate controls when each worker can actually dial.
+		all := make([]netip.AddrPort, len(primary)+len(alts))
+		copy(all, primary)
+		for _, endpoint := range alts {
+			all[len(primary)+gate.rank[endpoint]] = endpoint
+		}
 		w, endpoint, err := raceAddresses(ctx, all, addressRaceDelay,
 			func(ctx context.Context, endpoint netip.AddrPort) (*phaseOneWinner, error) {
-				if slices.Contains(alts, endpoint) {
+				if _, alternate := gate.rank[endpoint]; alternate {
 					if !gate.wait(ctx, endpoint) {
 						return nil, errAlternateHeld
 					}

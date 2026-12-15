@@ -8,18 +8,18 @@ import (
 	"testing"
 )
 
-// TestREADMEListsEveryExperiment: every row the 实验性功能 page lists is named in README's 实验性功能 section, so a
-// switch never ships without its README text. A row that is registered but not listed (its switch not wired yet)
-// needs none until it is listed.
+// TestREADMEListsEveryExperiment: every row ExperimentalList lists (built in, held or the legacy PQ switch) is named
+// in README's 内置功能 section, so a feature never ships without its README text. A row that is registered but not
+// listed (its switch not wired yet) needs none until it is listed.
 func TestREADMEListsEveryExperiment(t *testing.T) {
 	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(readme)
-	start := strings.Index(text, "\n## 实验性功能\n")
+	start := strings.Index(text, "\n## 内置功能\n")
 	if start < 0 {
-		t.Fatal("README has no 实验性功能 section")
+		t.Fatal("README has no 内置功能 section")
 	}
 	end := strings.Index(text[start+1:], "\n## ")
 	section := text[start:]
@@ -37,7 +37,7 @@ func TestREADMEListsEveryExperiment(t *testing.T) {
 	}
 	for _, row := range rows {
 		if !strings.Contains(section, row.Title) {
-			t.Errorf("README's 实验性功能 section does not name the listed row %q", row.Title)
+			t.Errorf("README's 内置功能 section does not name the listed row %q", row.Title)
 		}
 	}
 }

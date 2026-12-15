@@ -107,16 +107,18 @@ func TestRomeFinalRows(t *testing.T) {
 		t.Error("check did not list the restricted row")
 	}
 	srows, err := ParseSolomon(solomon, "")
-	if err != nil || len(srows) != 3 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" ||
-		srows[2].Name() != "Solomon 智能 all" || !srows[2].(speed.Solomon).Mode.Smart {
+	// "Solomon 标准" is dropped by default (every switch is built in, so "Solomon all" is 标准 as shipped).
+	if err != nil || len(srows) != 2 || srows[0].Name() != "Solomon all" ||
+		srows[1].Name() != "Solomon 智能 all" || !srows[1].(speed.Solomon).Mode.Smart {
 		t.Fatalf("solomon rows %q: %v", solomon, err)
 	}
 	if m := srows[0].(speed.Solomon).Mode; m.ExperimentsSaved != "fast-resume" || !slices.Contains(m.RelayArgs, "-trm-cc=bbr1") ||
 		m.LossTolerantCC == nil || !*m.LossTolerantCC || !slices.Equal(m.Env, []string{"CUVEN_X=1"}) || m.Obfuscation != 1 || m.Reference {
 		t.Errorf("Solomon all: %+v", m)
 	}
-	if m := srows[1].(speed.Solomon).Mode; m.ExperimentsSaved != "" || m.LossTolerantCC != nil || m.Obfuscation != 1 {
-		t.Errorf("Solomon: %+v", m)
+	// 智能 now takes fast-resume (SetSolomonMode: 智能 is no longer run as 高安全).
+	if m := srows[1].(speed.Solomon).Mode; m.HighSecurity || m.ExperimentsSaved != "fast-resume" || m.Obfuscation != 1 {
+		t.Errorf("Solomon 智能 all: %+v", m)
 	}
 	bin := t.TempDir()
 	for _, n := range []string{"cuven-rome-relay", "cuven-romecore-labclient", "cuven-rome-labclient"} {

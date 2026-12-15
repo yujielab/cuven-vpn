@@ -39,6 +39,14 @@ var labLossTolerantUplink atomic.Bool
 // LabLossTolerantUplink is the lab switch (labLossTolerantUplink). Never set by the app.
 func LabLossTolerantUplink(on bool) { labLossTolerantUplink.Store(on) }
 
+// labReliableNewReno is a lab arm (solomon-loss2): reliable carriage under the connection's own controller (NewReno
+// in 高安全, DESIGN17 E4) instead of the loss-tolerant one. Never set by the app.
+var labReliableNewReno atomic.Bool
+
+// LabReliableNewReno is the lab switch (labReliableNewReno); the relay's half is
+// cuventransport.SetReliableKeepController.
+func LabReliableNewReno(on bool) { labReliableNewReno.Store(on) }
+
 // LabForceReliableCarriage is the lab switch (reliableForce). Never set by the app.
 func LabForceReliableCarriage() { reliableCarriage.Store(reliableForce) }
 

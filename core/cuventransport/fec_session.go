@@ -147,6 +147,8 @@ type FECSession struct {
 	collect     func([]byte)
 	// ord is ordered release (fec_order.go; R18 proposal, off unless SetOrdered).
 	ord fecOrder
+	// coverMsgs: cover goes as numbered SeqData and arriving cover messages are dropped (fec_cover.go, P6).
+	coverMsgs bool
 }
 
 // NewFECSession returns the session's LOSSY-1 state; constrained is this side's Low Data Mode at the start.
@@ -431,6 +433,7 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 	if s.closed {
 		return true
 	}
+	deliver = s.withoutCover(deliver) // P6 (fec_cover.go)
 	now := s.now()
 	switch kind {
 	case SeqData:
@@ -447,9 +450,9 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 		retx := s.nackedSeqs[seq]
 		delete(s.nackedSeqs, seq)
 		s.judge.Arrive(seq, !retx, now)
-		if len(msg) > 0 {
-			// Only data keeps reports going: a report-only envelope counting as an arrival would make two idle
-			// sessions report to each other every 50 ms forever.
+		if len(msg) > 0 && !s.isCoverMessage(msg) {
+			// Only data keeps reports going: a report-only envelope (or cover, fec_cover.go) counting as an arrival
+			// would make two idle sessions report to each other every 50 ms forever.
 			s.lastArrival = now
 		}
 		if s.ord.on {

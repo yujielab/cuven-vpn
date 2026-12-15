@@ -55,6 +55,10 @@ type Impairment struct {
 	QueueBytes int
 	// Loss is the probability of dropping a packet at random, before the queue.
 	Loss float64
+	// GE, when GEGoodToBad > 0, adds Gilbert-Elliott bursts before the queue (the lab's emulate.GilbertElliott):
+	// per packet, a good state turns bad with GEGoodToBad and a bad one good with GEBadToGood; a packet sent in the
+	// bad state is lost with GELossBad.
+	GEGoodToBad, GEBadToGood, GELossBad float64
 	// PolicerBps and PolicerBurst, when PolicerBps > 0, drop every packet that a token bucket of that rate and burst
 	// (bytes) cannot pay for, before the queue: a per-flow policer.
 	PolicerBps   int64
@@ -95,6 +99,7 @@ type link struct {
 	// lastArrive keeps jittered packets in order.
 	lastArrive time.Time
 	stats      Stats
+	geBad      bool
 }
 
 func newLink(imp Impairment, seed uint64, deliver func(Packet)) *link {
@@ -129,6 +134,18 @@ func (l *link) send(p Packet) {
 		l.stats.DroppedLoss++
 		l.mu.Unlock()
 		return
+	}
+	if l.imp.GEGoodToBad > 0 {
+		if l.geBad {
+			l.geBad = l.rng.Float64() >= l.imp.GEBadToGood
+		} else {
+			l.geBad = l.rng.Float64() < l.imp.GEGoodToBad
+		}
+		if l.geBad && l.rng.Float64() < l.imp.GELossBad {
+			l.stats.DroppedLoss++
+			l.mu.Unlock()
+			return
+		}
 	}
 	if l.imp.MaxPayload > 0 && len(p.Data) > l.imp.MaxPayload {
 		l.stats.DroppedMTU++

@@ -173,7 +173,7 @@ func TestIdleWakesLab(t *testing.T) {
 		defer EnableHibernation(wasHib)
 		settle := settle
 		if hibernate {
-			settle = hibernateAfter + 15*time.Second // the window starts once the tunnel has hibernated
+			settle = hibernateAfter() + 15*time.Second // the window starts once the tunnel has hibernated
 		}
 		taps := map[string]*idleTap{}
 		for _, arm := range names {
@@ -324,10 +324,10 @@ func TestHibernateResumeLab(t *testing.T) {
 		hibernateSettle = time.Duration(v) * time.Millisecond
 		t.Cleanup(func() { hibernateSettle = 0 })
 	}
-	was, wasAfter := hibernation.Load(), hibernateAfter
+	was, wasAfter := hibernation.Load(), hibernateAfter()
 	EnableHibernation(true)
-	hibernateAfter = 2 * time.Second
-	t.Cleanup(func() { EnableHibernation(was); hibernateAfter = wasAfter })
+	setHibernateAfter(2 * time.Second)
+	t.Cleanup(func() { EnableHibernation(was); setHibernateAfter(wasAfter) })
 	var table strings.Builder
 	table.WriteString("| case | n | p50 ms | p95 ms | max ms |\n|---|---|---|---|---|\n")
 	for _, c := range []string{"resume", "resume-rekey"} {

@@ -500,9 +500,15 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 func (s *hubSession) sendData(payload []byte) error { return s.send(Data, payload) }
 
 func (s *hubSession) sendCover(body []byte, dataLen int) bool {
+	if s.fec != nil && s.fec.SendCover(max(dataLen, len(body))) {
+		return true // P6: numbered as a Data message of its size would be (fec_cover.go)
+	}
 	envelope, err := s.codec.SealCover(ServerToClient, body, dataLen, s.conn.maxEnvelope())
 	if err != nil {
 		return false
+	}
+	if c, ok := s.conn.(interface{ sendCoverAs([]byte, int) bool }); ok {
+		return c.sendCoverAs(envelope, max(dataLen, len(body))) // P6: the path a data envelope of its size takes
 	}
 	return s.conn.sendCover(envelope)
 }
@@ -537,6 +543,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	}
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegFEC) {
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
+		session.fec.SetCoverMessages(true) // P6 (fec_cover.go)
 		defer session.fec.Close()
 	}
 	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
