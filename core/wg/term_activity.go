@@ -39,9 +39,27 @@ func (t *tcpTerm) noteInner() {
 	}
 }
 
-// wakeForFlow tells a hibernated tunnel that the device opened a flow TCP-TERM or UDP-TERM would carry.
+// wakeForFlow tells a hibernated tunnel that the device sent a packet of a flow TCP-TERM or UDP-TERM carries or would
+// carry: a new connection's SYN, a new UDP flow, or any packet of a flow already terminated (its stream died with
+// the carrier; the tunnel must be up for what follows, a reset included). One atomic load while not hibernated.
 func (t *tcpTerm) wakeForFlow() {
 	if t != nil && t.mgr != nil && t.mgr.hib.wakeCh != nil {
 		t.mgr.hibernateWake()
 	}
+}
+
+// openStreams reports whether a terminated TCP connection's CONNECT stream is open. Such a stream lives on the
+// carrier: closing the carrier ends the connection, however quiet it is (R21 review G1-4).
+func (t *tcpTerm) openStreams() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, flow := range t.flows {
+		if flow.open {
+			return true
+		}
+	}
+	return false
 }

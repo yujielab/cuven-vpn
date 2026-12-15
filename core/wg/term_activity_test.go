@@ -163,6 +163,35 @@ func TestHibernatedTCPTermSYNWakes(t *testing.T) {
 		t.Fatal("a SYN did not wake the hibernated tunnel")
 	}
 
+	// R21 review G1-4: a packet of a connection already terminated wakes the hibernated tunnel too (its stream
+	// died with the carrier, and what follows needs the tunnel).
+	term, m = newTerm()
+	key, _, ok := parseTCP(tcpPacket4(0x10))
+	if !ok {
+		t.Fatal("the test's TCP packet does not parse")
+	}
+	term.mu.Lock()
+	term.flows[key] = &tcpTermFlow{open: true}
+	term.mu.Unlock()
+	if !term.openStreams() {
+		t.Fatal("an open terminated stream is not reported")
+	}
+	term.route(tcpPacket4(0x10))
+	if woken(m) {
+		t.Fatal("a terminated flow's segment posted a wake to a tunnel that is not hibernated")
+	}
+	m.hib.on.Store(true)
+	term.route(tcpPacket4(0x10))
+	if !woken(m) {
+		t.Fatal("a segment of a terminated flow did not wake the hibernated tunnel")
+	}
+	term.mu.Lock()
+	term.flows[key].open = false
+	term.mu.Unlock()
+	if term.openStreams() {
+		t.Fatal("a flow whose stream ended still counts as open")
+	}
+
 	term, m = newTerm()
 	m.hib.on.Store(true)
 	udp := make([]byte, 36) // IPv4 + UDP, 10.0.0.2:50000 → 192.0.2.7:443
@@ -203,5 +232,40 @@ func TestFeedAutoRunsUnderTCPTerm(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("WaitInner stayed parked while a TCP-TERM stream carried payload: 自动's feed would not run")
+	}
+}
+
+// R21 review G1-4: hibernation (held, lab only) does not close the carrier under a terminated TCP connection that
+// is open but quiet: its CONNECT stream lives on the carrier. Once the connection ends the tunnel hibernates.
+func TestHibernationSparesOpenTCPTermStream(t *testing.T) {
+	was, wasAfter := hibernation.Load(), hibernateAfter()
+	EnableHibernation(true)
+	setHibernateAfter(2 * time.Second)
+	t.Cleanup(func() { EnableHibernation(was); setHibernateAfter(wasAfter) })
+	tunnel, rw, _ := termIdleEnv(t)
+	m := tunnel.mgr
+	if m.allowed[CarrierUDP] {
+		t.Skip("the UDP carrier is allowed: this tunnel never hibernates")
+	}
+	slept := hibernateCounters.slept.Load()
+	// Quiet for three hibernateAfter: the stream is open, so the carrier stays.
+	time.Sleep(3 * hibernateAfter())
+	if m.hib.on.Load() || hibernateCounters.slept.Load() != slept {
+		t.Fatal("the tunnel hibernated under an open terminated TCP stream")
+	}
+	echoLine(t, rw) // and the connection still works
+
+	// The connection ends: with nothing open the tunnel hibernates.
+	tunnel.mgr.trm.mu.Lock()
+	for _, flow := range tunnel.mgr.trm.flows {
+		flow.open = false // as linger does when the stream ends
+	}
+	tunnel.mgr.trm.mu.Unlock()
+	deadline := time.Now().Add(6*hibernateAfter() + 5*time.Second)
+	for !m.hib.on.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("the tunnel never hibernated once no terminated stream was open")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
