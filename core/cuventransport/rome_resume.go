@@ -79,6 +79,19 @@ type romeFlowStream struct {
 	pri *sched.Flow
 }
 
+// romeSchedWriter writes a flow that is not resumable through writeSched.
+type romeSchedWriter struct {
+	st *romeFlowStream
+	w  io.Writer
+}
+
+func (s romeSchedWriter) Write(b []byte) (int, error) {
+	if err := s.st.writeSched(s.w.Write, b); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
 // writeSched writes data to the stream with write, cut at the scheduling classes' bounds so that each part leaves
 // with its class's urgency. The flow's write lock is held.
 func (st *romeFlowStream) writeSched(write func([]byte) (int, error), data []byte) error {

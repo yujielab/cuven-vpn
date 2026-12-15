@@ -234,8 +234,9 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, 
 		abortTCP(conn) // the client reset its stream
 		str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 	}()
-	// destination to client
-	if _, err := copyBuffered(str, conn, sess.downlink); err == nil {
+	// destination to client, interactive first (core/rome/sched): this goroutine is the stream's only writer
+	down := romeSchedWriter{st: &romeFlowStream{pri: rc.budget.NewFlow(str.SetPriority)}, w: str}
+	if _, err := copyBuffered(down, conn, sess.downlink); err == nil {
 		_ = str.Close() // the destination's FIN; the client may still send (half-close)
 	} else {
 		// A reset, or the session ended: reset both directions, which also ends the copy above.

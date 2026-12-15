@@ -271,7 +271,8 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		str.SetDeferFrameHeaders(true)
 	}
 	s := &qStream{str: str, conn: q.conn, rsp: make(chan response, 1)}
-	if q.budget != nil && req.Header.Get(rome.HeaderFlow) != "" {
+	// The request's headers are keyed as they go on the wire (lower case), not in net/http's canonical form.
+	if q.budget != nil && len(req.Header[rome.HeaderFlow]) > 0 {
 		// A TCP flow's uplink: interactive first (core/rome/sched). The session's stream keeps quic-go's default
 		// urgency, ahead of every flow.
 		s.pri = q.budget.NewFlow(str.SetPriority)
