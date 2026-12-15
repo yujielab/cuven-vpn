@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"net"
 	"net/netip"
 	"sync"
@@ -113,6 +114,9 @@ type carrierResume struct {
 	endpoint netip.AddrPort
 	network  atomic.Pointer[string]
 	started  time.Time
+	// idle and wait, when set, park the sampler while the tunnel is idle (https3Options.innerIdle, innerWait).
+	idle func() bool
+	wait func(done <-chan struct{}) bool
 }
 
 func newCarrierResume(endpoint netip.AddrPort, network string) *carrierResume {
@@ -170,39 +174,46 @@ func (r *carrierResume) rearm(conn *quic.Conn) {
 	}
 }
 
+// idleSampler is the built-in "idle-sampler" (builtin.go): on, the sampler parks while the tunnel is idle; off (the
+// lab's CUVEN_LAB_OFF), it ticks every second for the carrier's whole life, as before R21.
+var idleSampler atomic.Bool
+
+// resumeSampleFires counts the client samplers' timer fires in this process (tests; an idle tunnel adds none).
+var resumeSampleFires atomic.Uint64
+
 // sample runs while the carrier lives: it remembers the largest recent window of a delivering connection.
 func (r *carrierResume) sample(done <-chan struct{}, conn *quic.Conn) {
 	if r == nil || conn == nil {
 		return
 	}
 	crash.Go("wg/careful_resume sample", func() {
-		tick := time.NewTicker(resumeSampleEvery)
-		defer tick.Stop()
 		var received uint64
 		var best resumeSample
-		for {
-			select {
-			case <-done:
-				return
-			case now := <-tick.C:
-				if !CarefulResume() {
-					continue
-				}
-				st := conn.ConnectionStats()
-				// Something came back from the relay (its ACKs ride with it): the path works, so the window is
-				// not an outage's.
-				delivering := st.BytesReceived > received
-				received = st.BytesReceived
-				if !delivering || st.SmoothedRTT <= 0 {
-					continue
-				}
-				if now.Sub(best.at) > resumeHold || st.CongestionWindow >= best.cwnd {
-					best = resumeSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
-				}
-				if best.cwnd > resumeMinWindow {
-					resumeMem.put(r.key(), resumeSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
-				}
-			}
+		// While the tunnel is idle the sampler holds no timer (R21 mobile-10): an idle carrier's samples were
+		// never kept, and the tick woke the phone 3600 times an hour.
+		o := idletick.Options{Fires: &resumeSampleFires}
+		if idleSampler.Load() {
+			o.Idle, o.Wait = r.idle, r.wait
 		}
+		idletick.Run(done, resumeSampleEvery, o, func(now time.Time) bool {
+			if !CarefulResume() {
+				return false
+			}
+			st := conn.ConnectionStats()
+			// Something came back from the relay (its ACKs ride with it): the path works, so the window is
+			// not an outage's.
+			delivering := st.BytesReceived > received
+			received = st.BytesReceived
+			if !delivering || st.SmoothedRTT <= 0 {
+				return delivering
+			}
+			if now.Sub(best.at) > resumeHold || st.CongestionWindow >= best.cwnd {
+				best = resumeSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
+			}
+			if best.cwnd > resumeMinWindow {
+				resumeMem.put(r.key(), resumeSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
+			}
+			return true
+		})
 	})
 }
