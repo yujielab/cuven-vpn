@@ -12,10 +12,13 @@
 // a kept connection is as interactive as one on a new connection. The pause runs from the end of the last write
 // (Done), not its start: a write blocks while the stream drains, so a slow bulk flow is never taken for idle.
 //
-// Bulk never starves. Bytes sent ahead of bulk spend a per-connection credit, which bulk bytes earn back at
-// BulkEarn to one: over any period, the bytes sent ahead of bulk are at most Credit + BulkEarn × the bulk bytes, so
-// while bulk has data it keeps at least 1/(1+BulkEarn) of what is sent beyond the first Credit bytes. A flow that
-// finds no credit sends at UrgencyBulk for that write.
+// The bulk class never starves. Bytes sent ahead of it spend a per-connection credit, which bytes sent at
+// UrgencyBulk earn back at BulkEarn to one, and a flow that finds no credit sends at UrgencyBulk for that write.
+// What this guarantees, exactly: over any period, the bytes sent ahead of the bulk class are at most
+// Credit + BulkEarn × the bytes sent at UrgencyBulk, so beyond the first Credit bytes the bulk class has at least
+// 1/(1+BulkEarn) of what is sent. That class is shared round-robin by long transfers and by flows demoted for lack
+// of credit (their bytes earn credit too), so one long transfer's own share can be below that fraction when many
+// demoted flows share the class with it; it is never shut out.
 //
 // The order is inside the encryption: the packets' sizes, count and pacing are the congestion controller's and do
 // not change. Only which flow's bytes a packet carries does.

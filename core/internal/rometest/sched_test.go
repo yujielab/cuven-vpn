@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,9 +102,16 @@ func schedFetch(t testing.TB, s *romeclient.Session, origin string, down bool, n
 	return time.Since(began)
 }
 
-// schedBulk starts bulk transfers without end on flows of their own and returns after warm.
-func schedBulk(t testing.TB, s *romeclient.Session, origin string, down bool, flows int, warm time.Duration) {
+// countWriter counts the bytes written through it.
+type countWriter struct{ n *atomic.Int64 }
+
+func (c countWriter) Write(b []byte) (int, error) { c.n.Add(int64(len(b))); return len(b), nil }
+
+// schedBulk starts bulk transfers without end on flows of their own and returns after warm, with the count of the
+// bytes they have moved (received by the client for downloads, handed to the flows for uploads).
+func schedBulk(t testing.TB, s *romeclient.Session, origin string, down bool, flows int, warm time.Duration) *atomic.Int64 {
 	t.Helper()
+	moved := new(atomic.Int64)
 	for range flows {
 		c, err := s.OpenTCP(context.Background(), origin)
 		if err != nil {
@@ -114,7 +122,7 @@ func schedBulk(t testing.TB, s *romeclient.Session, origin string, down bool, fl
 			if _, err := fmt.Fprintf(c, "D 0\n"); err != nil {
 				t.Fatal(err)
 			}
-			go func() { _, _ = io.Copy(io.Discard, c) }()
+			go func() { _, _ = io.Copy(countWriter{moved}, c) }()
 			continue
 		}
 		go func() {
@@ -126,10 +134,12 @@ func schedBulk(t testing.TB, s *romeclient.Session, origin string, down bool, fl
 				if _, err := c.Write(buf); err != nil {
 					return
 				}
+				moved.Add(int64(len(buf)))
 			}
 		}()
 	}
 	time.Sleep(warm)
+	return moved
 }
 
 func median(ds []time.Duration) time.Duration {
@@ -140,7 +150,8 @@ func median(ds []time.Duration) time.Duration {
 // Interactive first, on the real stack (the product client's session and the relay across an emulated 20 Mbit/s,
 // 80 ms path, in one process): with four bulk transfers running, a 256 KiB object on a new flow arrives well
 // sooner with the scheduling than with quic-go's round-robin (sched=off), in both directions, and the bulk
-// transfers keep moving while short objects are fetched back to back. The times are this emulation's.
+// transfers keep moving while short objects are fetched one after another (at least a fifth of the path's bytes
+// over the fetches and the pauses between them). The times are this emulation's.
 func TestRomeSchedShortFlowAheadOfBulk(t *testing.T) {
 	const object, fetches, bulkFlows = 256 << 10, 5, 4
 	// The relay serves a flow through one of two writers: resumable flows (the product's default) and plain ones.
@@ -150,22 +161,28 @@ func TestRomeSchedShortFlowAheadOfBulk(t *testing.T) {
 		resume bool
 	}{{"download", true, false}, {"download resumable", true, true}, {"upload", false, true}} {
 		t.Run(dir.name, func(t *testing.T) {
-			run := func(switches string) time.Duration {
+			run := func(switches string) (time.Duration, float64) {
 				exp.Set(switches)
 				t.Cleanup(func() { exp.Set("") })
 				origin := schedOrigin(t)
 				s, _, _ := labSession(t, labPath(0), Options{Resume: dir.resume})
-				schedBulk(t, s, origin, dir.down, bulkFlows, 3*time.Second)
+				moved := schedBulk(t, s, origin, dir.down, bulkFlows, 3*time.Second)
+				before, began := moved.Load(), time.Now()
 				var ds []time.Duration
 				for range fetches {
 					ds = append(ds, schedFetch(t, s, origin, dir.down, object))
 					time.Sleep(100 * time.Millisecond)
 				}
+				bulk := float64(moved.Load()-before) * 8 / time.Since(began).Seconds() / 1e6
 				_ = s.Close()
-				return median(ds)
+				return median(ds), bulk
 			}
-			off := run("sched=off")
-			on := run("")
+			off, _ := run("sched=off")
+			on, bulk := run("")
+			t.Logf("%s: the bulk flows moved %.1f Mbit/s of the 20 Mbit/s path while the objects were fetched", dir.name, bulk)
+			if bulk < 4 {
+				t.Fatalf("the bulk flows moved %.1f Mbit/s beside the short objects: want at least a fifth of the path", bulk)
+			}
 			t.Logf("%s of a 256 KiB object beside %d bulk flows (in-process emulation, median of %d): round-robin %v, interactive first %v",
 				dir.name, bulkFlows, fetches, off.Round(time.Millisecond), on.Round(time.Millisecond))
 			if on > off*8/10 {
