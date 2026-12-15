@@ -39,11 +39,9 @@ func loadDecoySite(opts relayOptions) (*cuventransport.GeneratedSite, error) {
 	if err != nil {
 		return nil, errors.New("-decoy-site-seed: the file must hold the seed in hex")
 	}
-	// A legacy seed file holds 32 bytes with no version byte: read it as generator v1 by prepending the v1 byte,
-	// without rewriting the file (its modification time is the site's build date).
-	if len(seed) == 32 {
-		seed = append([]byte{1}, seed...)
-	}
+	// A new seed (above) is the 33-byte v2 form; a legacy file holds 32 bytes with no version byte. Either is passed
+	// to GenerateDecoySite as-is: it reads the exact v2 form as v2 and every other seed (the legacy 32 bytes) as v1,
+	// keyed on the whole seed, so a deployed site and its page dates stay put without rewriting the file.
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("-decoy-site-seed: %w", err)
