@@ -19,7 +19,8 @@ func init() {
 		bits: []cuventransport.NegBit{cuventransport.NegRC, cuventransport.NegOrd, cuventransport.NegRCG},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			mode := fs.String("reliable-carriage", "auto",
-				"auto (with -https3, offer reliable download on the request stream under BBRv1 to clients asking for rc), "+
+				"auto (with -https3, offer reliable download on the request stream under BBRv1 to clients asking for rc, "+
+					"and gated reliable carriage to clients asking for rcg: the stream only while the download is lossy and its sender backlogged), "+
 					"off, on (also offer experimental ordered repair) or all (lab: force reliable download for every session)")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per session

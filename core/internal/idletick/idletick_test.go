@@ -3,6 +3,7 @@ package idletick
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -96,4 +97,46 @@ func TestRunBacksOff(t *testing.T) {
 	if span := times[5].Sub(times[0]); span > 60*time.Millisecond {
 		t.Fatalf("five periods after activity took %v, want about 10 ms", span)
 	}
+}
+
+// A Grid's ticks are a ticker's: armed one after another they fall on the same instants, and after a park the next
+// tick is the ticker's next, not a period after the wake.
+func TestGridKeepsThePhase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const period = 250 * time.Millisecond
+		start := time.Now()
+		var own atomic.Uint64
+		g := NewGrid(period, &own)
+		defer g.Stop()
+		for want := int64(1); want <= 8; want++ {
+			at := <-g.C()
+			if got := g.Fired(); got != want || at.Sub(start) != time.Duration(want)*period {
+				t.Fatalf("tick %d (index %d) at %v", want, got, at.Sub(start))
+			}
+			g.Next()
+		}
+		// Parked for 10.1 s from tick 8: no fire; resumed, the next tick is the grid's (index 49 at 12.25 s).
+		g.Park()
+		time.Sleep(10*time.Second + 100*time.Millisecond)
+		synctest.Wait()
+		if own.Load() != 8 {
+			t.Fatalf("%d fires, want 8: a parked grid fired", own.Load())
+		}
+		g.Next()
+		at := <-g.C()
+		if got := g.Fired(); got != 49 || at.Sub(start) != 49*period {
+			t.Fatalf("after the park: index %d at %v, want 49 at %v", got, at.Sub(start), 49*period)
+		}
+		// After: the first tick later than a deadline, never the deadline's own instant.
+		g.After(start.Add(15 * time.Second)) // exactly tick 60
+		at = <-g.C()
+		if got := g.Fired(); got != 61 || at.Sub(start) != 61*period {
+			t.Fatalf("After a tick's own instant: index %d at %v, want 61", got, at.Sub(start))
+		}
+		g.After(start.Add(20*time.Second + time.Millisecond))
+		at = <-g.C()
+		if got := g.Fired(); got != 81 || at.Sub(start) != 81*period {
+			t.Fatalf("After 20.001 s: index %d at %v, want 81", got, at.Sub(start))
+		}
+	})
 }

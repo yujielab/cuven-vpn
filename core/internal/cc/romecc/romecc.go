@@ -138,6 +138,7 @@ func lossTolerantWith(o Options) congestion.Controller {
 		FastFloor:     true,
 		ProbeTest:     exp.On("cc-lt-ptest") || exp.On("cc-lt-police"),
 		PoliceHold:    exp.On("cc-lt-police"),
+		NoLossBook:    !exp.On("cc-lossbook"), // built in; cc-lossbook=off is the learning before R21
 	}
 	if v, ok := exp.Value("cc-lt-probe"); ok {
 		if n, err := strconv.Atoi(v); err == nil && n >= 2 && n <= 1<<20 {

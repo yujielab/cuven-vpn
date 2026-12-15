@@ -88,6 +88,7 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
 	s.mu.Lock()
 	s.flows[f.id] = f
 	s.mu.Unlock()
+	s.kickSupervise()
 	h := f.header()
 	if a.wantNew && !a.isReady() {
 		// The server authorizes the connection on whichever request it handles first, and streams are handled side

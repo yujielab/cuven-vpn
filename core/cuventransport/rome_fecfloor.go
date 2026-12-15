@@ -25,6 +25,7 @@ func RomeNoteSender(conn *quic.Conn, ctrl congestion.Controller) {
 	if _, loaded := romeSenders.Swap(conn, ctrl); !loaded {
 		context.AfterFunc(conn.Context(), func() { romeSenders.Delete(conn) })
 	}
+	romeTailArm(conn, ctrl) // rome_tailrepair.go
 }
 
 // RomeSenderFloor is conn's loss-tolerant sender's floor; ok is false when the sender noted for conn is not

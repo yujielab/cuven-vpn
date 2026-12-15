@@ -8,17 +8,20 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// TestSmartGatedBuiltIn: "smart-rcg" is a built-in default with a lab opt-out, and only Config.ReliableGated asks
-// rcg, never beside rc.
-func TestSmartGatedBuiltIn(t *testing.T) {
-	t.Cleanup(func() { applyBuiltins("") })
+// TestSmartGatedHeld: 智能's gated reliable carriage is held: off by default and not a built-in (CUVEN_LAB_OFF has
+// no name for it); the lab's opt-in turns it on. Only Config.ReliableGated asks rcg, never beside rc.
+func TestSmartGatedHeld(t *testing.T) {
+	t.Cleanup(func() { EnableSmartGatedCarriage(false) })
 	applyBuiltins("")
-	if !SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "true" {
-		t.Fatal("smart-rcg is not on by default")
-	}
-	applyBuiltins("smart-rcg")
 	if SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "false" {
-		t.Fatal("CUVEN_LAB_OFF=smart-rcg left it on")
+		t.Fatal("smart-rcg is on by default; it is held")
+	}
+	if _, builtin := builtinSwitches["smart-rcg"]; builtin {
+		t.Fatal("smart-rcg is still a built-in switch")
+	}
+	EnableSmartGatedCarriage(true)
+	if !SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "true" {
+		t.Fatal("the opt-in did not turn smart-rcg on")
 	}
 	ask := func(cfg Config) cuventransport.NegSet {
 		return quicFeatures(cfg, TunnelCCBBR1, cuventransport.ClientFeatures{}).Bits
@@ -36,7 +39,9 @@ func TestSmartGatedBuiltIn(t *testing.T) {
 
 // TestSmartGatedCarrier: with rcg granted the carrier gates its upload and changes nothing else (no reliable
 // carriage, no hidden loss, no loss-tolerant controller), loss repair stays granted, and packets cross in both
-// directions on a clean path and on a lossy one. A relay that does not offer rcg leaves the carrier as it was.
+// directions on a clean path and on a lossy one, on DATAGRAMs: the gate starts open and a few packets are no backlog.
+// (The gate's own decisions: internal/gatemeter's tests, and romecc's TestGateSimAppLimitedAndBulk with the real
+// senders.) A relay that does not offer rcg leaves the carrier as it was.
 func TestSmartGatedCarrier(t *testing.T) {
 	for _, offer := range []bool{true, false} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -64,12 +69,11 @@ func TestSmartGatedCarrier(t *testing.T) {
 			t.Fatalf("offer rcg %v: gated %v, reliable %v, lossHidden %v, loss-tolerant uplink %v", offer, carrier.gated,
 				carrier.reliable, carrier.lossHidden, carrier.trm != nil)
 		}
-		// The gate starts on the stream, so the first upload rode it; without the grant nothing does.
-		if sent := carrier.capsules.Load(); (sent > 0) != offer {
-			t.Fatalf("offer rcg %v: %d upload capsules after the first round trip", offer, sent)
+		// The gate starts open: a few packets on a clean path never touch the stream, granted or not.
+		if sent := carrier.capsules.Load(); sent != 0 {
+			t.Fatalf("offer rcg %v: %d upload capsules after the first round trip, want none", offer, sent)
 		}
-		// The gate starts on the stream: the first envelopes of both directions ride it, then as the path shows no
-		// loss or load they return to DATAGRAMs. Both lanes deliver (a DATAGRAM may be lost: the round trip retries).
+		// On a lossy path too, a sender that is not backlogged stays on DATAGRAMs (the round trip retries a loss).
 		env.quic.delay.Store(int64(10 * time.Millisecond))
 		env.quic.loss.Store(30_000) // 3 %
 		for range 5 {

@@ -701,8 +701,9 @@ Options:
                     transfer counters about five minutes after its session
                     ends (otherwise the kernel keeps them until a reboot)
   --no-peer-scrub   keep them (the default)
-  --conntrack-timeout  privacy, HOST-WIDE: shorten how long the kernel keeps a
-                    closed TCP connection's tracking entry, for every program on
+  --conntrack-timeout  privacy, HOST-WIDE: expire an idle established TCP
+                    connection's tracking entry sooner (after no traffic for
+                    ~2 h instead of the ~5-day default), for every program on
                     the server, not only the relay (sets
                     net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in
                     /etc/sysctl.d/99-cuven.conf; the kernel default is 432000).
@@ -1869,8 +1870,9 @@ setup_sysctl() {
         printf '# A TCP carrier that pauses keeps its sending rate.\n'
         printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
         if ((conntrack)); then
-            printf '# HOST-WIDE (operator opt-in, --conntrack-timeout): a closed TCP connection stops being tracked\n'
-            printf '# sooner, for every program on this host, not only the relay (the kernel default is 432000).\n'
+            printf '# HOST-WIDE (operator opt-in, --conntrack-timeout): an idle established TCP connection (no traffic)\n'
+            printf '# stops being tracked after ~2 h instead of the ~5-day default, for every program on this host, not\n'
+            printf '# only the relay (the kernel default is 432000 s).\n'
             printf 'net.netfilter.nf_conntrack_tcp_timeout_established = 7440\n'
         fi
         if [[ -n $allowed ]]; then
@@ -2898,7 +2900,7 @@ main() {
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
     if ((CONNTRACK_TIMEOUT)); then
-        log "Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in $SYSCTL_FILE — every program on this server stops tracking a closed TCP connection sooner, not only the relay (kernel default 432000); --no-conntrack-timeout removes it."
+        log "Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in $SYSCTL_FILE — every program on this server drops an idle established TCP connection's tracking entry after ~2 h of no traffic, not the ~5-day default, and not only the relay; --no-conntrack-timeout removes it."
     fi
     if ((TCP_TERM)); then
         log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."

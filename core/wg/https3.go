@@ -99,6 +99,8 @@ type https3Options struct {
 	// when done closes). nil: the sampler never parks.
 	innerIdle func() bool
 	innerWait func(done <-chan struct{}) bool
+	// innerPark, when set, is innerWait that also returns at each keepalive the tunnel sends (inner false).
+	innerPark func(done <-chan struct{}) (inner, ok bool)
 	// ackDecimation is quic-go patch 28 for this carrier (Config.QUICAckDecimation or SetQUICAckDecimation).
 	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
@@ -375,6 +377,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if CarefulResume() {
 		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
 		resume.idle, resume.wait = opts.innerIdle, opts.innerWait
+		resume.park = opts.innerPark
 		resume.configure(quicConfig)
 	}
 	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
@@ -941,27 +944,32 @@ func (s *https3Carrier) writeLoop() {
 	var gate *cuventransport.GatedMeter // rcg (gated.go); nil: not granted
 	var gateStats func() cuventransport.GatedStats
 	if s.gated && !s.reliable {
-		gate, gateStats = cuventransport.NewGatedMeter(), cuventransport.ConnGatedStats(s.conn, s.queue.DataQueued)
+		gate, gateStats = cuventransport.NewGatedMeter(), cuventransport.ConnGatedStats(s.conn)
 	}
+	gatedNow := false // the lane of the envelope before this one
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
 			return
 		}
 		eligible := tag&1 != 0
-		gatedNow := false
 		if gate != nil {
-			if !cover {
-				gate.Note(len(envelope))
+			// The sender's own state (internal/gatemeter): on the stream lane its unsent bytes, on the DATAGRAM lane
+			// a send queue that is not empty although the writer just took from it.
+			busy := s.queue.DataQueued() > 0
+			if gatedNow {
+				busy = s.stream.UnsentBytes() >= cuventransport.GatedStreamBusy
 			}
-			gatedNow = gate.Reliable(time.Now(), gateStats)
+			now := time.Now()
+			gate.Busy(now, busy)
+			gatedNow = gate.Reliable(now, gateStats)
 			s.gateState.Set(gatedNow, gate.Loss())
 		}
 		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
 		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = time.Now()
 			rtt := s.srtt()
-			if s.lossHidden || gatedNow {
+			if s.lossHidden {
 				rtt *= time.Duration(cuventransport.ReliableAQMScale()) // the inner round trip behind loss recovery
 			}
 			s.queue.SetRTT(rtt)

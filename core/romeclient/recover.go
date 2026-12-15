@@ -81,14 +81,22 @@ func pingGap() time.Duration {
 // 0.5 to 1 s, whatever gap was drawn.
 type pinger struct {
 	next  time.Time
-	sent  time.Time     // the last ping
-	retry time.Duration // how long that ping may stay unanswered before the next goes
+	gap   func() time.Duration // a test's draws; nil: pingGap
+	sent  time.Time            // the last ping
+	retry time.Duration        // how long that ping may stay unanswered before the next goes
+}
+
+func (p *pinger) draw() time.Duration {
+	if p.gap != nil {
+		return p.gap()
+	}
+	return pingGap()
 }
 
 // due reports whether a ping goes now; heard is when the server's last capsule arrived.
 func (p *pinger) due(now, heard time.Time) bool {
 	if p.next.IsZero() || now.Sub(p.next) > 2*time.Second { // the first, or after a pause: count from now
-		p.next, p.sent = now.Add(pingGap()), time.Time{}
+		p.next, p.sent = now.Add(p.draw()), time.Time{}
 		return false
 	}
 	if !p.sent.IsZero() && !heard.After(p.sent) && now.Sub(p.sent) >= p.retry && now.Before(p.next) {
@@ -97,7 +105,7 @@ func (p *pinger) due(now, heard time.Time) bool {
 	if now.Before(p.next) {
 		return false
 	}
-	p.next = p.next.Add(pingGap())
+	p.next = p.next.Add(p.draw())
 	p.sent, p.retry = now, 500*time.Millisecond+time.Duration(rand.Int64N(int64(500*time.Millisecond)))
 	return true
 }

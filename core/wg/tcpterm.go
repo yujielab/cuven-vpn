@@ -261,10 +261,10 @@ func (t *tcpTerm) route(packet []byte) bool {
 		t.mu.Unlock()
 		return false
 	}
+	if flow != nil || syn {
+		t.wakeForFlow() // term_activity.go: a new connection, or a packet of a terminated one, ends a hibernation
+	}
 	if flow == nil {
-		if syn {
-			t.wakeForFlow() // term_activity.go: a new connection ends a hibernation
-		}
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
 			t.mu.Unlock()

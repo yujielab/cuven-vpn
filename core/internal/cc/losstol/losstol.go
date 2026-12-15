@@ -57,6 +57,11 @@ type Config struct {
 	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
 	OwnCore bool
 
+	// NoLossBook turns the loss book off (lossbook.go, R21): spurious losses are not refunded, an outage's rounds
+	// are learned like any other, and BBR1's loss probe is judged at once. Read when the controller is built. The
+	// book is on by default on unit-test evidence only; this is the way back to the learning before it.
+	NoLossBook bool
+
 	// The fields below tune BBR1 only, and are zero for every sender that existed before Cuven Rome's (NewQUIC with
 	// the Default configuration): Rome's loss-tolerant flavours set them (core/internal/cc/romecc).
 
@@ -239,7 +244,10 @@ type Controller struct {
 var _ congestion.AppLimitedAware = (*Controller)(nil)
 
 // New returns a controller with cfg, started by the connection (Start).
-func New(cfg Config) *Controller { return &Controller{cfg: cfg.withDefaults()} }
+func New(cfg Config) *Controller {
+	cfg = cfg.withDefaults()
+	return &Controller{cfg: cfg, book: lossBook{off: cfg.NoLossBook}}
+}
 
 // Default is the configuration NewQUIC uses (the zero value: every default). A lab knob: set it before connections
 // install the controller (QueueBackoff, NoAckHeight, NoCompensation are the A/B arms).
@@ -249,10 +257,27 @@ var Default Config
 // BBR1 (BBRv1 with the loss compensation), or the own-core Controller with Default.OwnCore. Both are
 // AmbientLossSetters.
 func NewQUIC() congestion.Controller {
-	if Default.OwnCore {
-		return New(Default)
+	cfg := DefaultConfig()
+	if cfg.OwnCore {
+		return New(cfg)
 	}
-	return NewBBR1(Default)
+	return NewBBR1(cfg)
+}
+
+// lossBookOff is SetLossBook's switch.
+var lossBookOff atomic.Bool
+
+// SetLossBook turns the loss book on (the default) or off for the senders built from the Default configuration
+// from now on: Cuven Solomon's (NewQUIC, and solcc's, which starts from DefaultConfig). A sender that is already
+// built keeps what it was built with. Safe from any goroutine. Cuven Rome's senders have their own configuration
+// and switch (romecc, "cc-lossbook").
+func SetLossBook(on bool) { lossBookOff.Store(!on) }
+
+// DefaultConfig is Default with SetLossBook's switch applied.
+func DefaultConfig() Config {
+	cfg := Default
+	cfg.NoLossBook = cfg.NoLossBook || lossBookOff.Load()
+	return cfg
 }
 
 // SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as
@@ -278,9 +303,11 @@ func (c *Controller) floorEff() float64 {
 // Start (re)starts the controller on installation and after a path migration.
 func (c *Controller) Start(s congestion.State) {
 	hint := c.hint.Load()
+	notify := c.pub.notify.Load() // a reader's subscription outlives a restart (a path migration)
 	cfg := c.cfg
-	*c = Controller{cfg: cfg, rtt: s.RTT, mss: max(s.MaxDatagramSize, 1200)}
+	*c = Controller{cfg: cfg, rtt: s.RTT, mss: max(s.MaxDatagramSize, 1200), book: lossBook{off: cfg.NoLossBook}}
 	c.hint.Store(hint)
+	c.pub.notify.Store(notify)
 	c.ring = make([]pkt, initialRing)
 	for i := range c.ring {
 		c.ring[i].pn = -1

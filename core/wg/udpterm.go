@@ -132,8 +132,8 @@ func (t *tcpTerm) routeUDP(packet []byte) bool {
 		t.mu.Unlock()
 		return false
 	}
+	t.wakeForFlow() // term_activity.go: a new flow, or a packet of a terminated one, ends a hibernation
 	if flow == nil {
-		t.wakeForFlow() // term_activity.go: a new flow ends a hibernation
 		granted := t.standard.Load() && t.grantedUDP() != nil
 		if !granted {
 			if ac := t.mgr.current.Load(); ac != nil {
