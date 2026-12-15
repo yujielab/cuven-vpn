@@ -7,9 +7,31 @@ struct ServerHints: Codable, Equatable, Sendable {
     /// The server granted the speculative first flight the last time a Cuven Solomon session connected to it
     /// (`Engine.relayGrantedSpeculative`). The core speculates only when this is true.
     var speculativeGranted = false
+    /// The server that granted it: its WireGuard public key, the server's stable identity. The item is one per
+    /// access group, so a grant must not carry over to another server scanned later. nil (an item from before this
+    /// field) matches no server: the next connect learns the grant again.
+    var server: String?
 
-    init(speculativeGranted: Bool = false) {
+    init(speculativeGranted: Bool = false, server: String? = nil) {
         self.speculativeGranted = speculativeGranted
+        self.server = server
+    }
+
+    /// Whether `server` granted the speculative first flight: the bit to give the core before its next start.
+    func granted(by server: String?) -> Bool {
+        guard let server, !server.isEmpty else { return false }
+        return speculativeGranted && self.server == server
+    }
+
+    /// The hints after a connect to `server` whose engine reported `grantedNow`, or nil when nothing changes. Only a
+    /// grant is written: the engine also answers false while no carrier is up (as at a stop), which says nothing
+    /// about the server; a server that stops granting refuses the first flight and the core falls back.
+    func recording(grantedNow: Bool, by server: String?) -> ServerHints? {
+        guard grantedNow, let server, !server.isEmpty, !granted(by: server) else { return nil }
+        var next = self
+        next.speculativeGranted = true
+        next.server = server
+        return next
     }
 
     /// The saved hints; unreadable or absent data gives the defaults, which change nothing.
