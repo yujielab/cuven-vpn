@@ -232,6 +232,8 @@ type Controller struct {
 
 	// book refunds spurious losses and keeps outages out of the floor (lossbook.go).
 	book lossBook
+	// pub is the raw floor for readers off the run loop (floorsource.go).
+	pub floorPub
 }
 
 var _ congestion.AppLimitedAware = (*Controller)(nil)
@@ -583,6 +585,7 @@ func (c *Controller) endRound() {
 		c.floor += floorAlpha * (math.Min(pathLoss, c.cfg.MaxLoss) - c.floor)
 	}
 	c.book.close(c.roundAcked, c.roundLost, learn, before, c.floor, floorAlpha, false)
+	c.pub.publish(c.floor, learn, time.Time{})
 	if queued {
 		c.queueRounds++
 	} else {

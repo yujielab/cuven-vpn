@@ -7,6 +7,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -66,6 +67,9 @@ func installUpCC(conn *quic.Conn) <-chan struct{} {
 		wait := upCCRetry
 		for {
 			err := setUpCC(conn, ctrl)
+			if err == nil {
+				cuventransport.RomeNoteSender(conn, ctrl) // udpfec's gate reads its floor (R21 loss-2a)
+			}
 			if !errors.Is(err, quic.ErrHandshakeNotConfirmed) || time.Now().After(deadline) {
 				return
 			}
