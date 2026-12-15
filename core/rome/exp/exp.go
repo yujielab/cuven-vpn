@@ -68,6 +68,9 @@ var builtin = map[string]string{
 	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
 	// its packets settle on one datagram each (internal/pmtufit; relay and client).
 	"fit": "",
+	// Flow scheduling on carrier Q, both ends (core/rome/sched): a flow's first bytes leave ahead of bulk, with a
+	// credit that keeps bulk's share. Inside the encryption: packets, sizes and pacing are unchanged.
+	"sched": "",
 }
 
 var current atomic.Pointer[map[string]string]
