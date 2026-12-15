@@ -2,7 +2,7 @@ package ackhandler
 
 import "sync/atomic"
 
-// Cuven: patch 48, the reactive probe (Config.ProbeOnHeard, Conn.ProbeNow).
+// Cuven: patch 58, the reactive probe (Config.ProbeOnHeard, Conn.ProbeNow).
 //
 // Patches 37 and 46 shorten the wait after an outage by probing a silent path more often, and how often a sender
 // probes a path that answers nothing is something an observer who blackholes the flow can read. This patch changes

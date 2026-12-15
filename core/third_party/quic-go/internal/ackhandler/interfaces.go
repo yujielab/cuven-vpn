@@ -66,7 +66,7 @@ type SentPacketHandler interface {
 	SetProbeJitter(jitter time.Duration)
 	// Cuven: patch 46. SetProbeSplit sends one probe per PTO and doubles every second one (Config.ProbeSplit).
 	SetProbeSplit(on bool)
-	// Cuven: patch 48. SetProbeOnHeard answers the first packet heard while PTOs run with one probe, the timer
+	// Cuven: patch 58. SetProbeOnHeard answers the first packet heard while PTOs run with one probe, the timer
 	// untouched (Config.ProbeOnHeard); ProbeNow queues one such probe on the application's word (Conn.ProbeNow).
 	SetProbeOnHeard(on *atomic.Bool)
 	ProbeNow() bool

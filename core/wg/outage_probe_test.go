@@ -14,7 +14,7 @@ import (
 func (c *failoverCarrier) probeNow() { c.pathProbes.Add(1) }
 
 // TestPathEventProbes (R20): an OS path event that says a network is available asks the current carrier for one
-// probe (quic-go patch 48 decides whether one is due); an event without a network asks for none, and the lab's
+// probe (quic-go patch 58 decides whether one is due); an event without a network asks for none, and the lab's
 // kill-switch turns the request off.
 func TestPathEventProbes(t *testing.T) {
 	old := probeOnHeard.Load()
@@ -80,7 +80,7 @@ func TestProbeOnHeardBuiltIn(t *testing.T) {
 	}
 }
 
-// TestReactiveProbeBlackout (R20, quic-go patch 48): a download through a 6 s blackout on an 80 ms path. With the
+// TestReactiveProbeBlackout (R20, quic-go patch 58): a download through a 6 s blackout on an 80 ms path. With the
 // reactive probe on both ends and the client told that the network is back (an OS path event), the download goes on
 // within a few round trips of the path's return; quic-go's backoff alone waits for whichever end's doubled timer
 // fires first (logged for comparison, not asserted: it depends on where in the backoff the blackout ends).

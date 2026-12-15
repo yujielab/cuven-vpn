@@ -34,7 +34,7 @@ type cuvenProbeCeiling struct {
 	jitter, cur time.Duration
 	// Cuven: patch 46. split sends one probe per PTO and doubles every second PTO (cuven_probe_split.go).
 	split bool
-	// Cuven: patch 48. onHeard is the path's-return half alone (cuven_probe_heard.go): upstream's timer, untouched.
+	// Cuven: patch 58. onHeard is the path's-return half alone (cuven_probe_heard.go): upstream's timer, untouched.
 	onHeard *atomic.Bool
 }
 

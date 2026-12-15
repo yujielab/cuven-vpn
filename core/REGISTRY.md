@@ -198,7 +198,6 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 46 | split probe pairs (`Config.ProbeSplit`: one application-data PTO probe per timeout, the interval doubling every second one, never more packets than upstream's pairs; Cuven Solomon's bounded 断网快速恢复, review M3/P7) | solomon (privacy) | landed |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
 | 48 | offset-ordered stream retransmission (`SetOrderedStreamRetransmission`, process-wide, default off; relay `-ordered-retransmit`, client `wg.EnableOrderedRetransmit`): after a path migration a stream's lowest lost offset is resent first | r20-robustness | landed |
-| 58 | the reactive probe (`Config.ProbeOnHeard`, `Conn.SetProbeOnHeard`, `Conn.ProbeNow`: one application-data probe at once when a 1-RTT packet is heard while PTOs run, or on the application's path event; the PTO timer and its probes are upstream's) | Solomon R20 outage recovery | built in: client carriers, and the relay's authorized Solomon sessions (`-quic-probe-heard`) |
 | 49–50 | — | — | free |
 | 51 | a receive stream's data hook (`http3.Stream.SetDataHook`, `TryRead`, `WaitReadable`, `Buffered`; quic `ReceiveStream.SetDataHook`, `TryRead`, `WaitReadable`): a stream's arrived bytes taken on the connection's goroutine once per batch of packets (Cuven Rome's inline-relay); `Config.InlineSend`, small batches sent on the connection's goroutine (sendinline-relay) | rome (relaycost) | landed |
 | 52 | ACK decimation paused on loss (`Config.AckDecimationLossPause`: every 2 packets again while ≥ 1 % of a 256-packet window is missing; Cuven Rome's ackdec-loss), and patch 19's pacing guard taking a zero deadline as now | rome (goodput) | landed |
@@ -206,7 +205,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
 | 56 | kept writes (`SendStream.WriteKept`, `http3.Stream.WriteKept`: STREAM frames hold slices of the written buffer, which the caller never changes again, instead of copies; Cuven Rome's keptwrite-relay) | rome (cpu2) | landed |
 | 57 | a request stream's send priority (`http3.RequestStream.SetPriority`: the client side of what `http3.Stream` already exposes; local scheduling, nothing on the wire; Cuven Rome's sched, `core/rome/sched`) | rome (r20 sched) | landed |
-| 58–99 | — | — | free |
+| 58 | the reactive probe (`Config.ProbeOnHeard`, `Conn.SetProbeOnHeard`, `Conn.ProbeNow`: one application-data probe at once when a 1-RTT packet is heard while PTOs run, or on the application's path event; the PTO timer and its probes are upstream's); built in: client carriers, and the relay's authorized Solomon sessions (`-quic-probe-heard`) | Solomon R20 outage recovery | landed |
+| 59–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

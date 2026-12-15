@@ -35,7 +35,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"throttle-fast":   &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
 	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
-	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 48)
+	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
 
 // SolccBuiltin is the carrier controllers' built-in setting (docs/research/SOLOMON-CC.md, cclab n=3: bloated RPM

@@ -269,7 +269,7 @@ type Config struct {
 	// while PTOs run sends one probe at once (as with ProbeCeiling).
 	// ProbeCeiling, if set, wins. False is upstream.
 	ProbeSplit bool
-	// Cuven: patch 48. ProbeOnHeard sends one application-data probe at
+	// Cuven: patch 58. ProbeOnHeard sends one application-data probe at
 	// once when a 1-RTT packet is heard from the peer while PTOs run, and
 	// lets Conn.ProbeNow queue one on the application's word; the PTO
 	// timer, its backoff and its probes are upstream's, so a path that
