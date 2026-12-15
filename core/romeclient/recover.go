@@ -553,6 +553,10 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 				return
 			}
 		}
+		s.awaitTicket(ctx, a) // the ticket that names this session, so that the return resumes it
+		if ctx.Err() != nil {
+			return
+		}
 		if sp := s.takeSpare(); sp != nil && !s.canResume() {
 			_ = sp.c.Close() // nothing to resume the session's flows with: the timed tries look again later
 		} else if sp != nil {
@@ -633,6 +637,42 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 // takes the session over only when the server resumed the session on it (its flows then resume, spec §8.2) or the
 // session has nothing a new session would reset. Without a ticket nothing can be resumed (高安全模式 keeps none):
 // a session with flows is then not even tried.
+
+// awaitTicket waits, for a bounded time, until a ticket issued on a (the attachment the session is on) is in the
+// store. The relay writes its ROME_TICKET in a flush of its own after the session's 200, so right after a is
+// installed the store can still be empty, or hold only an older ticket: on a lossy path the capsule can be a
+// retransmission late. A return that left before it would log in with the key (a new session: refused over
+// flows, wasted without) or spend an old ticket. The wait is one remembered round trip and 200 ms, at most
+// ticketWaitMax; a session that keeps no tickets does not wait.
+func (s *Session) awaitTicket(ctx context.Context, a *attachment) {
+	if _, none := s.tickets.(noTickets); none || a.ticketAt.Load() != 0 {
+		return
+	}
+	rtt := carrierMemory.RTT(s.cfg.Network)
+	if rtt <= 0 {
+		rtt = ticketWaitRTT
+	}
+	deadline := time.NewTimer(min(rtt+200*time.Millisecond, ticketWaitMax))
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for a.ticketAt.Load() == 0 {
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			return
+		case <-ctx.Done():
+			return
+		case <-a.c.Done():
+			return
+		}
+	}
+}
+
+const (
+	ticketWaitRTT = 300 * time.Millisecond // the round trip assumed when the network's is not remembered
+	ticketWaitMax = time.Second
+)
 
 // hasFlows reports whether the session carries flows (TCP, or UDP sent lately).
 func (s *Session) hasFlows() bool {

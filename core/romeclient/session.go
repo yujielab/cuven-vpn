@@ -722,6 +722,7 @@ func (s *Session) readCapsules(a *attachment) {
 			s.ticketMu.Lock()
 			if s.ticketEpoch == a.ticketEpoch {
 				s.tickets.Put(t)
+				a.ticketAt.Store(s.cfg.Now().UnixNano()) // returnToQ waits for it (recover.go, awaitTicket)
 			}
 			s.ticketMu.Unlock()
 		case rome.CapsulePong:
@@ -1112,6 +1113,7 @@ type attachment struct {
 	refused   atomic.Bool
 	pong      atomic.Int64  // unix nanoseconds of the last PONG (or of the attach)
 	flowIn    atomic.Uint64 // bytes its flows' streams delivered (recover-keep's sign of life, recover.go)
+	ticketAt  atomic.Int64  // unix nanoseconds of the first ROME_TICKET stored from this attachment; 0 before
 	installed atomic.Int64  // unix nanoseconds of the install; 0 before
 }
 
