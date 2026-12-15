@@ -37,7 +37,6 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"gap-hold":           &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":       &idleKeepers,
 	"idle-sampler":       &idleSampler,       // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
-	"rc-unpadded":        &rcUnpadded,        // no envelope padding on a backlogged reliable stream (reliable.go)
 	"smart-rcg":          &smartRCG,          // 智能's gated reliable carriage, NEG rcg (gated.go)
 	"ordered-retransmit": &orderedRetransmit, // lost stream data resent lowest offset first (outage_recover.go, quic-go patch 48)
 	"spec-shape":         &specShape,         // a speculative stream waits for the flight's second datagram (flight_slot.go)

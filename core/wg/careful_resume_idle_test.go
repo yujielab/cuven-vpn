@@ -141,7 +141,7 @@ func TestCarefulResumeMemoryOutlivesIdle(t *testing.T) {
 		time.Sleep(resumeSampleEvery + time.Millisecond) // the tick under way
 		synctest.Wait()
 		fires := resumeSampleFires.Load()
-		for range int((resumeTTL+5*time.Minute)/(20*time.Second)) {
+		for range int((resumeTTL + 5*time.Minute) / (20 * time.Second)) {
 			time.Sleep(20 * time.Second)
 			beat <- struct{}{}
 		}
@@ -157,7 +157,7 @@ func TestCarefulResumeMemoryOutlivesIdle(t *testing.T) {
 		// The relay stops answering (an outage on an idle tunnel): the keepalives go on, nothing refreshes the
 		// entry, and it expires after resumeTTL.
 		delivering.Store(false)
-		for range int((resumeTTL+time.Minute)/(20*time.Second)) {
+		for range int((resumeTTL + time.Minute) / (20 * time.Second)) {
 			time.Sleep(20 * time.Second)
 			beat <- struct{}{}
 		}
