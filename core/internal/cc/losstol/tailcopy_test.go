@@ -114,3 +114,31 @@ func TestTailCopiesDoNotInflateFloor(t *testing.T) {
 		}
 	}
 }
+
+// TestTailCopiesWithoutLossBook: with the loss book off (Config.NoLossBook) tail copies still leave the floor
+// sane. A pair's loss the other packet had already delivered is a NoCongestion loss, which the loss model skips
+// with or without the book; a loss the copy repaired afterwards is reported spurious, which only the book
+// refunds, so without it that loss stands. The floor is then finite, at most a little over the one without copies
+// (never over the injected loss by more than the pairs' share), and 0 on a clean path.
+func TestTailCopiesWithoutLossBook(t *testing.T) {
+	const p, pairs = 0.05, 3
+	for name, make_ := range map[string]func() bookSender{
+		"BBR1": func() bookSender {
+			return &BBR1{cfg: Config{NoLossBook: true}.withDefaults(), inner: stubCC{}, book: lossBook{off: true}}
+		},
+		"Controller": func() bookSender { return New(Config{NoLossBook: true}) },
+	} {
+		plain, copies := newBookFeed(make_()), newBookFeed(make_())
+		b := meanFloor(plain.c, 400, func() { plain.rounds(1, p, 0, false) })
+		a := meanFloor(copies.c, 400, func() { copies.tailRounds(1, pairs, p) })
+		t.Logf("%s, no loss book: mean floor %.4f with copies, %.4f without, at %.0f %% injected loss", name, a, b, 100*p)
+		if !(a >= 0.5*p && a <= b+0.1*p) {
+			t.Errorf("%s: floor %.4f with copies and no loss book, %.4f without copies", name, a, b)
+		}
+		clean := newBookFeed(make_())
+		clean.tailRounds(120, pairs, 0)
+		if f := clean.c.rawFloor(); f != 0 {
+			t.Errorf("%s: floor %.5f on a clean path with copies", name, f)
+		}
+	}
+}
