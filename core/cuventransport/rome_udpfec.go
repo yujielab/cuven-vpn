@@ -20,6 +20,9 @@ import (
 
 const romeExpUDPFEC = "udpfec"
 
+// romeExpFECSparse is udpfec's sparse real-time repair (fec_sparse.go), both ends.
+const romeExpFECSparse = "udpfec-sparse"
+
 // romeFECSlots bounds the Rome sessions holding FEC codec memory at once (about 180 KB each while in use).
 var romeFECSlots = NewFECSlots(1024)
 
@@ -43,6 +46,9 @@ func NewRomeFECSession(port FECPort, limiter FECLimiter, counters *FECCounters) 
 	if romeFECOwnLevels() {
 		s.SetLevelTable(RomeFECLevels)
 	}
+	// Sparse real-time repair (fec_sparse.go; built-in switch udpfec-sparse, R21): a slow flow's every source is
+	// followed by a repair, so a lost real-time packet is rebuilt one packet behind, not 10 to 20 ms late.
+	s.SetSparseRepair(exp.On(romeExpFECSparse))
 	return s
 }
 
