@@ -337,6 +337,15 @@ func (c *Controller) AmbientLoss() float64 {
 	return 0
 }
 
+// NotifyFloor is the inner sender's (losstol.FloorNotifier); ok is false when it has none.
+func (c *Controller) NotifyFloor(fn func(losstol.FloorSample)) (ok bool) {
+	if f, is := c.inner.(losstol.FloorNotifier); is {
+		f.NotifyFloor(fn)
+		return true
+	}
+	return false
+}
+
 // RawFloor is the inner sender's (losstol.FloorSource), if it has one; ok is false otherwise.
 func (c *Controller) RawFloor() (s losstol.FloorSample, ok bool) {
 	if f, is := c.inner.(losstol.FloorSource); is {

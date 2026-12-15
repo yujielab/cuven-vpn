@@ -144,6 +144,7 @@ const (
 type Conn struct {
 	dueDataHooks []*ReceiveStream // Cuven: patch 51 (cuven_datahook.go)
 
+	cuvenTailRate, cuvenTailBurst atomic.Int64 // Cuven: patch 40 (rate as float64 bits)
 	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
 	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
 	cuvenNoDatagrams atomic.Bool
@@ -2975,6 +2976,7 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 			if err == errNothingToPack {
 				buf.Release()
 				c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
+				c.cuvenDuplicateTail(now)          // Cuven: patch 40
 				return nil
 			}
 			return err
@@ -3016,6 +3018,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 				return err
 			}
 			c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
+			c.cuvenDuplicateTail(now)          // Cuven: patch 40
 			if buf.Len() == 0 {
 				buf.Release()
 				return nil
