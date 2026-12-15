@@ -186,9 +186,11 @@ func EnableOrderedRetransmit(on bool) { quic.SetOrderedStreamRetransmission(on) 
 // pathProber is a carrier that can send one probe on a path event (the HTTPS/3 carrier, quic-go patch 58).
 type pathProber interface{ probeNow() }
 
-// probePathEvent asks the current carrier for one probe: an OS path event said a network is available. quic-go sends
-// it only if the connection is in PTO backoff with data outstanding, and at most once per PTO, so a path event on a
-// healthy connection (or a burst of them) puts nothing on the wire.
+// probePathEvent asks the current carrier for one probe. networkChanged calls it when the OS reports a usable
+// network and either the previous report had none (the outage's end, on the same Wi-Fi too) or the interface or
+// the network changed; a report that only changed cost or family flags asks for nothing (R21 stealth-2). quic-go
+// sends the probe only if the connection is in PTO backoff with data outstanding, and at most once per PTO
+// interval, so an event on a healthy connection puts nothing on the wire.
 func (m *carrierManager) probePathEvent() {
 	if !probeOnHeard.Load() {
 		return
