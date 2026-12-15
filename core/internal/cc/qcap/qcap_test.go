@@ -166,3 +166,30 @@ func TestForwards(t *testing.T) {
 		_ = wrapped // NewReno's builtin paces itself; nothing to assert beyond not panicking
 	}
 }
+
+// A queue between the target and twice the target that cutting does not drain (ACK aggregation's late samples):
+// without Futile the cap keeps cutting, down to its floor; with it the cap gives up as for a competing flow.
+func TestFutileQueueGivesUp(t *testing.T) {
+	for _, futile := range []bool{false, true} {
+		b := newBench(400_000)
+		if futile {
+			b.c = Wrap(b.inner, Config{Futile: true}).(*Controller)
+			b.c.Start(congestion.State{Now: b.now, RTT: b.rtt, MaxDatagramSize: 1200})
+		}
+		b.round(m, 200_000)
+		for range 30 {
+			in := 300_000
+			if c := b.c.Stats().Cap; c > 0 {
+				in = c
+			}
+			b.round(m+15*time.Millisecond, in) // target 10 ms at m = 80 ms
+		}
+		s := b.c.Stats()
+		if futile && (s.GaveUp != 1 || s.Cap != 0) {
+			t.Fatalf("futile: want a give-up and the inner window back: %+v", s)
+		}
+		if !futile && (s.GaveUp != 0 || s.Cap == 0 || s.Cap > 150_000) {
+			t.Fatalf("plain: want the cap cut on toward its floor (a quarter of the inner window): %+v", s)
+		}
+	}
+}

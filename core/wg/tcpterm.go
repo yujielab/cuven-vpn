@@ -79,24 +79,6 @@ const tcpTermLinger = 2 * time.Minute
 
 type tcpTermKey struct{ src, dst netip.AddrPort }
 
-// trmTrace, when set (SetTCPTermTrace: the lab's diagnostic), receives one line per SYN routed and per open.
-var trmTrace atomic.Pointer[func(format string, args ...any)]
-
-// SetTCPTermTrace installs a lab diagnostic sink for TCP-TERM's routing decisions (nil: none, the default).
-func SetTCPTermTrace(f func(format string, args ...any)) {
-	if f == nil {
-		trmTrace.Store(nil)
-		return
-	}
-	trmTrace.Store(&f)
-}
-
-func traceTRM(format string, args ...any) {
-	if f := trmTrace.Load(); f != nil {
-		(*f)(format, args...)
-	}
-}
-
 type tcpTermFlow struct {
 	syn      []byte // the device's SYN, re-injected into WireGuard on a 503
 	fallback bool   // the relay sent it back to WireGuard
@@ -112,7 +94,19 @@ type tcpTerm struct {
 	mtu      int
 	standard atomic.Bool  // the effective mode is 标准: trm is asked for and new SYNs are split
 	busyAt   atomic.Int64 // when the relay last answered 503 (unix nanoseconds), for the optimistic open
+	pumped   atomic.Int64 // when the netstack's pump last forwarded a packet to the device (unix nanoseconds)
 	granting atomic.Bool  // a carrier of this tunnel granted trm (tcpTermCarrierWait)
+	// hint is Config.RelayGrantedSpeculative; spec is the speculative first flight's connection until the tunnel's
+	// first carrier is installed (tcpterm_speculative.go); firstDone ends speculation for the tunnel's life.
+	hint      bool
+	spec      atomic.Pointer[termSpec]
+	firstDone atomic.Bool
+	// udp is Config.UDPTermination (UDP-TERM, udpterm.go); udpState is its routing, guarded by mu.
+	udp      bool
+	udpState udpTermState
+	// dup is Config.FlowDuplication: with it (or EnableFlowDuplicationByDefault), a CONNECT stream's first
+	// cuventransport.TCPTermRepeat bytes are sent once more after the flow-start copy's spacing (quic-go patch 38).
+	dup bool
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
@@ -131,6 +125,9 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
 		now: time.Now, after: time.AfterFunc}
 	t.standard.Store(cfg.Mode == ModeStandard)
+	t.hint = cfg.RelayGrantedSpeculative
+	t.udp = cfg.UDPTermination
+	t.dup = cfg.FlowDuplication
 	return t
 }
 
@@ -138,6 +135,17 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	if t.wanted() {
 		f.Bits = f.Bits.With(cuventransport.NegTrm)
+		if tcpTermSpeculative.Load() {
+			f.Bits = f.Bits.With(cuventransport.NegSpc) // tcpterm_speculative.go
+		}
+		if t.udpWanted() {
+			f.Bits = f.Bits.With(cuventransport.NegUtm) // udpterm.go
+			// Built in with UDP-TERM (builtin.go): asked unless the lab turns "udp-fec" off; CUVEN_R18_UDPFEC=1 or
+			// "always" still asks for it.
+			if cuventransport.UDPTermFECOn() || !BuiltinOff("udp-fec") {
+				f.Bits = f.Bits.With(cuventransport.NegUfec) // UDP-TERM loss repair (cuventransport/udpterm_fec.go)
+			}
+		}
 	}
 	return f
 }
@@ -167,10 +175,14 @@ func (t *tcpTerm) reset() {
 	if t == nil {
 		return
 	}
+	// Refused speculative streams first, and their flows' resets delivered, before the pump stops.
+	t.refuseSpeculation()
 	t.mu.Lock()
 	stack, stop := t.stack, t.stop
 	t.stack, t.stop = nil, nil
 	clear(t.flows)
+	clear(t.udpState.flows)
+	clear(t.udpState.seen)
 	t.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -199,6 +211,9 @@ func (t *tcpTerm) granted() *https3Carrier {
 func (t *tcpTerm) mayTerminate() bool {
 	if t.granted() != nil {
 		t.granting.Store(true)
+		return true
+	}
+	if t.speculating() != nil {
 		return true
 	}
 	return tcpTermOptimistic.Load() && t.granting.Load() && t.mgr.current.Load() == nil
@@ -230,14 +245,11 @@ func (t *tcpTerm) route(packet []byte) bool {
 	}
 	key, syn, ok := parseTCP(packet)
 	if !ok {
-		return false
+		return t.udp && t.routeUDP(packet) // UDP-TERM (udpterm.go)
 	}
 	now := t.now()
 	t.mu.Lock()
 	flow := t.flows[key]
-	if syn {
-		traceTRM("syn %v>%v known=%v fallback=%v open=%v flows=%d", key.src, key.dst, flow != nil, flow != nil && flow.fallback, flow != nil && flow.open, len(t.flows))
-	}
 	if flow != nil && flow.fallback {
 		t.mu.Unlock()
 		return false
@@ -245,9 +257,6 @@ func (t *tcpTerm) route(packet []byte) bool {
 	if flow == nil {
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
-			if syn {
-				traceTRM("syn %v>%v NOT terminated: standard=%v mayTerminate=%v", key.src, key.dst, t.standard.Load(), t.mayTerminate())
-			}
 			t.mu.Unlock()
 			return false
 		}
@@ -281,10 +290,14 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 		return t.stack, nil
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	stack, err := tunnel.OpenRelay(ctx, tunnel.Relay{
+	relay := tunnel.Relay{
 		OpenTCP: t.openTCP,
 		OpenUDP: func() (tunnel.UDPSession, error) { return nil, errors.New("TCP-TERM carries TCP only") },
-	}, tunnel.Options{MTU: uint32(t.mtu), DialFirst: true})
+	}
+	if t.udp {
+		relay.OpenUDPFlow = t.openUDPFlow // UDP-TERM (udpterm.go)
+	}
+	stack, err := tunnel.OpenRelay(ctx, relay, tunnel.Options{MTU: uint32(t.mtu), DialFirst: true})
 	if err != nil {
 		stop()
 		return nil, err
@@ -298,6 +311,7 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 			if err != nil {
 				return
 			}
+			t.pumped.Store(time.Now().UnixNano())
 			select {
 			case t.tun.egress <- packet:
 			case <-t.tun.done:
@@ -322,41 +336,72 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		return nil, err
 	}
 	key := tcpTermKey{source, destination}
-	began := time.Now()
-	traceTRM("open %v>%v begin", source, destination)
-	defer func() { traceTRM("open %v>%v returned after %v", source, destination, time.Since(began)) }()
-	c := t.awaitGranted(ctx)
-	if c == nil || !t.standard.Load() {
-		traceTRM("open %v>%v fallback: no granting carrier", source, destination)
+	// The speculative first flight (tcpterm_speculative.go): no carrier is installed yet, and the stream leaves on
+	// the connection whose CONNECT-UDP request is still unanswered.
+	var c *https3Carrier
+	spec := t.speculating()
+	if spec == nil {
+		c = t.awaitGranted(ctx)
+	}
+	if (c == nil && spec == nil) || !t.standard.Load() {
 		return nil, t.fallback(key)
 	}
-	authorization, err := c.sideAuthorization(t.relayKey)
-	if err != nil {
-		return nil, err
+	var (
+		client        *http3.ClientConn
+		connection    *quic.Conn
+		authorization string
+		refuse        func()
+	)
+	header := http.Header{}
+	if spec != nil {
+		client, connection, authorization, refuse = spec.client, spec.conn, spec.authorization, func() { spec.refuse() }
+		header.Set(cuventransport.SpeculativeHeader, spec.path)
+	} else {
+		if authorization, err = c.sideAuthorization(t.relayKey); err != nil {
+			return nil, err
+		}
+		client, connection, refuse = c.client, c.conn, func() { c.trmRefused.Store(true) }
 	}
-	stream, err := c.client.OpenRequestStream(ctx)
+	header.Set("Authorization", authorization)
+	stream, err := client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, t.fallback(key)
+	}
+	if n := cuventransport.TCPTermRepeat.Load(); n > 0 && spec == nil && (t.dup || flowDupOn.Load()) {
+		// LOSSY-E's flow-start copy for a TCP-TERM flow: the request and the app's first bytes, a warm connect's
+		// whole upward flight, leave twice. Not on the speculative opening, whose shape is the stealth cell's.
+		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
+		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
 	err = stream.SendRequestHeader((&http.Request{
 		Method: http.MethodConnect,
 		Host:   address,
 		URL:    &url.URL{Host: address},
-		Header: http.Header{"Authorization": {authorization}},
+		Header: header,
 	}).WithContext(ctx))
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
-	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
+	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; off by default)
+	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		if tcpTermEarlyWindow.Load() {
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
-		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
+		if spec != nil && !spec.track(stream) {
+			// Refused between the check and the open: the flow is reset like the other speculative ones.
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		}
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
+			if spec != nil {
+				spec.untrack(stream)
+			}
 			if err != nil {
 				return err
 			}
@@ -371,7 +416,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 			default:
 				// Not an answer TCP-TERM gives (the decoy's: the relay does not know this session's streams). This
 				// flow is lost (its SYN was answered), but the carrier's later flows go through WireGuard.
-				c.trmRefused.Store(true)
+				refuse()
 			}
 			return fmt.Errorf("%w: %d", errTCPTermRefused, response.StatusCode)
 		}
@@ -389,7 +434,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
-		return newTermConn(stream, c, func() { t.linger(key) }), nil
+		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
+		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -491,8 +538,9 @@ func parseTCP(packet []byte) (tcpTermKey, bool, bool) {
 // not end cleanly (RST_STREAM / STOP_SENDING), so an aborted connection reaches the relay as a reset. It also ends
 // when its carrier connection does.
 type termConn struct {
-	stream      *http3.RequestStream
-	carrier     *https3Carrier
+	stream *http3.RequestStream
+	// conn is the QUIC connection the stream rides: an installed carrier's, or the speculative first flight's.
+	conn        *quic.Conn
 	done        func()
 	once        sync.Once
 	wroteFIN    atomic.Bool
@@ -503,11 +551,13 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
+	sent func()
 }
 
-func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
-	conn := &termConn{stream: stream, carrier: c, done: done}
-	conn.stopCarrier = context.AfterFunc(c.conn.Context(), func() { _ = conn.Close() })
+func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
+	conn := &termConn{stream: stream, conn: connection, done: done}
+	conn.stopCarrier = context.AfterFunc(connection.Context(), func() { _ = conn.Close() })
 	return conn
 }
 
@@ -525,7 +575,12 @@ func (c *termConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *termConn) Write(b []byte) (int, error) { return c.stream.Write(b) }
+func (c *termConn) Write(b []byte) (int, error) {
+	if c.sent != nil {
+		c.sent() // outage_recover.go: term-watch
+	}
+	return c.stream.Write(b)
+}
 
 func (c *termConn) CloseWrite() error {
 	c.wroteFIN.Store(true)
@@ -546,8 +601,8 @@ func (c *termConn) Close() error {
 	return nil
 }
 
-func (c *termConn) LocalAddr() net.Addr                { return c.carrier.conn.LocalAddr() }
-func (c *termConn) RemoteAddr() net.Addr               { return c.carrier.conn.RemoteAddr() }
+func (c *termConn) LocalAddr() net.Addr                { return c.conn.LocalAddr() }
+func (c *termConn) RemoteAddr() net.Addr               { return c.conn.RemoteAddr() }
 func (c *termConn) SetDeadline(t time.Time) error      { return c.stream.SetDeadline(t) }
 func (c *termConn) SetReadDeadline(t time.Time) error  { return c.stream.SetReadDeadline(t) }
 func (c *termConn) SetWriteDeadline(t time.Time) error { return c.stream.SetWriteDeadline(t) }

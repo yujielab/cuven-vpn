@@ -109,6 +109,11 @@ func Wrap(pc net.PacketConn) (Conn, error) {
 			}
 		}
 	}
+	// Cuven: patch 41. A PacketConn that is not a socket (a simulated path) may declare that it drops what does
+	// not fit, as a socket with DF set does, which turns DPLPMTUD on.
+	if df, ok := pc.(interface{ CuvenDropsOversize() bool }); ok && !supportsDF {
+		supportsDF = df.CuvenDropsOversize()
+	}
 	c, ok := pc.(OOBCapablePacketConn)
 	if !ok {
 		utils.DefaultLogger.Infof("PacketConn is not a net.UDPConn. Disabling optimizations possible on UDP connections.")
@@ -133,7 +138,7 @@ func (c *basicConn) ReadPacket() (Packet, error) {
 	buffer := GetPacketBuffer()
 	// The packet size should not exceed protocol.MaxPacketBufferSize bytes.
 	// Larger packets are truncated and will fail decryption.
-	buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
+	buffer.Data = buffer.Data[:ReadSize()] // Cuven: patch 41
 	n, addr, err := c.ReadFrom(buffer.Data)
 	if err != nil {
 		return Packet{}, err

@@ -36,6 +36,12 @@ type Config struct {
 	TargetDivisor int
 	// MinTarget and MaxTarget bound the target queue (defaults 4 ms and 20 ms).
 	MinTarget, MaxTarget time.Duration
+	// Futile counts toward giving up every capped round whose queue is still above the target, not only those
+	// above twice the target. Without it a queue that cutting cannot drain but that stays under twice the target
+	// (ACK aggregation on the return path: every round's lowest RTT sample is late by up to the aggregation's
+	// period) makes the cap cut each round down to its floor, and the inner window follows the delivery rate down
+	// (simulated, 20 ms aggregation at 80 ms: 3 % of the line). Cuven Rome's cc-qcap sets it.
+	Futile bool
 }
 
 func (c Config) withDefaults() Config {
@@ -218,7 +224,7 @@ func (c *Controller) endRound(now time.Time, m time.Duration) {
 	case q > t && c.cut:
 		// The previous round's cut is not in these samples yet (they were sent before it): wait one round.
 		c.cut = false
-		if c.cap > 0 && q > 2*t {
+		if c.cap > 0 && (q > 2*t || c.cfg.Futile) {
 			c.competing++
 		}
 	case q > t && now.Before(c.holdUntil):
@@ -239,7 +245,7 @@ func (c *Controller) endRound(now time.Time, m time.Duration) {
 			}
 			c.stats.Engaged++
 			c.competing = 0
-		} else if q > 2*t {
+		} else if q > 2*t || c.cfg.Futile {
 			c.competing++
 		}
 		c.cap, c.cut = next, true

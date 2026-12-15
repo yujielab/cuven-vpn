@@ -43,11 +43,18 @@ const (
 
 // The keys each kind allows, in encoder order. allKeys is their union: any
 // other key is unknown to every kind.
+//
+// legacyAlternatesKey ("ha") once carried alternate relay addresses (备用服务器地址). Codes no longer carry them
+// (security review M6: one leaked code exposed every alternate); the relay sends them inside the tunnel after the
+// first connect instead (cuventransport NegAlt). No struct field holds "ha", so no encoder can write it; the
+// decoders still read it, so a code issued while it existed imports, and drop its addresses.
 var (
-	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a", "r"}
-	enrollKeys    = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "r"}
+	wireGuardKeys = []string{"v", "t", "n", "h", "ha", "p", "sni", "pin", "k", "pk", "psk", "rk", "a", "r"}
+	enrollKeys    = []string{"v", "t", "n", "h", "ha", "p", "sni", "pin", "k", "pk", "r"}
 	allKeys       = wireGuardKeys
 )
+
+const legacyAlternatesKey = "ha"
 
 // ErrInvalid is wrapped by every error that Encode, Decode and Validate return.
 var ErrInvalid = errors.New("invalid Cuven QR payload")
@@ -333,6 +340,7 @@ func decodeFields(text, kind string) (rawFields, string, error) {
 // decodeWireGuard decodes and validates the members of a "wg" object.
 func decodeWireGuard(fields rawFields) (Payload, error) {
 	var p Payload
+	var legacyAlternates []string // "ha": read and dropped (legacyAlternatesKey)
 	for _, key := range wireGuardKeys {
 		raw, present := fields[key]
 		if !present {
@@ -348,6 +356,8 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 			p.Name, err = decodeString(raw)
 		case "h":
 			p.Host, err = decodeString(raw)
+		case "ha":
+			legacyAlternates, err = decodeStrings(raw)
 		case "p":
 			p.Port, err = decodeInteger(raw)
 		case "sni":
@@ -371,7 +381,9 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 			return Payload{}, fieldError(key, err.Error())
 		}
 	}
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink}
+	// "ha" is optional; its joined value makes a present-but-empty "ha":[] fail as "must not be empty when present".
+	// Its addresses are dropped (legacyAlternatesKey).
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink, "ha": strings.Join(legacyAlternates, ",")}
 	if err := checkPresence(fields, wireGuardKeys, optional); err != nil {
 		return Payload{}, err
 	}
@@ -384,6 +396,7 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 // decodeEnroll decodes and validates the members of an "enroll" object.
 func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 	var p EnrollPayload
+	var legacyAlternates []string // "ha": read and dropped (legacyAlternatesKey)
 	for _, key := range enrollKeys {
 		raw, present := fields[key]
 		if !present {
@@ -399,6 +412,8 @@ func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 			p.Name, err = decodeString(raw)
 		case "h":
 			p.Host, err = decodeString(raw)
+		case "ha":
+			legacyAlternates, err = decodeStrings(raw)
 		case "p":
 			p.Port, err = decodeInteger(raw)
 		case "sni":
@@ -416,7 +431,9 @@ func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 			return EnrollPayload{}, fieldError(key, err.Error())
 		}
 	}
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "r": p.RomeLink}
+	// "ha" is optional; its joined value makes a present-but-empty "ha":[] fail as "must not be empty when present".
+	// Its addresses are dropped (legacyAlternatesKey).
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "r": p.RomeLink, "ha": strings.Join(legacyAlternates, ",")}
 	if err := checkPresence(fields, enrollKeys, optional); err != nil {
 		return EnrollPayload{}, err
 	}

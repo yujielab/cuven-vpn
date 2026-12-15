@@ -123,14 +123,41 @@ type solomonConfig struct {
 	// withdrew the grant, e.g. an early session) and LOSSY-1's counters, for the run's record.
 	StatsDir   string `json:",omitempty"`
 	StatsLabel string `json:",omitempty"`
+	// Smart is SolomonMode.Smart: mobile.SetSolomonMode("smart") before ExperimentalSet, as the app calls it, and the
+	// engine's SetSmartCarrier on (智能's carrier engine).
+	Smart bool `json:",omitempty"`
+}
+
+// SolomonConditions are the ExperimentalSet conditions of a mode, as the app's ExperimentalStart.conditions gives
+// them for the same profile: "cuven,https3", then "smart" in 智能模式, or "high" in 高安全模式.
+func SolomonConditions(m *SolomonMode) string {
+	cond := "cuven,https3"
+	switch {
+	case m.Smart:
+		cond += ",smart"
+	case m.HighSecurity:
+		cond += ",high"
+	}
+	return cond
 }
 
 // dumpStats writes e's Stats to dir every second until the process ends.
 func dumpStats(e *mobile.Engine, dir, label string) {
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d.json", strings.NewReplacer("/", "_", " ", "_").Replace(label), os.Getpid()))
 	started := time.Now()
+	var last string
 	for {
 		time.Sleep(time.Second)
+		// A line per change of carrier or of its reconnect and fallback counters: when the carrier moved.
+		if st := e.Stats(); st != nil {
+			if now := fmt.Sprintf("%s reconnects %d fallbacks %d migrations %d", st.Carrier, st.CarrierReconnects, st.CarrierFallbacks, st.PathMigrations); now != last {
+				last = now
+				if f, err := os.OpenFile(name+".log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+					fmt.Fprintf(f, "%s +%v %s\n", time.Now().UTC().Format("15:04:05.000"), time.Since(started).Round(time.Second), now)
+					f.Close()
+				}
+			}
+		}
 		b, err := json.Marshal(struct {
 			Started, At time.Time
 			Stats       *mobile.Stats
@@ -157,38 +184,30 @@ func serveSolomon(spec string) error {
 		return err
 	}
 	wg.EnableFairQueue(c.FairQueue)
-	// Track switches an A/B row turns on through its Env (CUVEN_FIELDLAB_UDP_ROWS): 隧道丢包修复 and quic-go patch
-	// 28's ACK decimation.
-	if os.Getenv("CUVEN_LOSSREPAIR") == "1" {
-		wg.EnableLossRepair(true)
+	// The app's mode call (mobile/solomon_mode.go): 智能, 高安全 or 标准.
+	mode := "standard"
+	switch {
+	case c.Smart:
+		mode = "smart"
+	case c.HighSecurity:
+		mode = "high"
 	}
-	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
-		wg.SetQUICAckDecimation(true)
+	if err := mobile.SetSolomonMode(mode); err != nil {
+		return fmt.Errorf("harness configuration: mode: %w", err)
 	}
-	if c.LossTolerantCC != nil {
-		wg.LossTolerantCC(*c.LossTolerantCC)
-	}
-	// r18 latency's proposals, each off unless its row's Env turns it on.
-	if name := os.Getenv("CUVEN_TRM_TRACE"); name != "" { // a diagnostic: TCP-TERM's routing decisions, per process
-		if f, err := os.OpenFile(fmt.Sprintf("%s.%d", name, os.Getpid()), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			var mu sync.Mutex
-			wg.SetTCPTermTrace(func(format string, args ...any) {
-				mu.Lock()
-				defer mu.Unlock()
-				fmt.Fprintf(f, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
-			})
-		}
-	}
-	if os.Getenv("CUVEN_UPLINK_QCAP") == "1" {
-		wg.SetUplinkQueueCap(true)
-	}
-	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
-		wg.SetTCPTermEarlyWindow(true)
-	}
+	exp := ""
 	if x := c.Experiments; x != nil {
-		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
+		exp = mobile.ExperimentalSet(x.Saved, "", x.Conditions)
+		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", exp)
 	}
+	// Every env-driven switch after ExperimentalSet, which turns every feature it was not given off (its rows drive
+	// some of the same switches: lossrepair, outage-recover, block-switch, no-timewait); then the effective state.
+	applySolomonSwitches(c)
+	dumpSolomonSwitches(exp)
 	e := mobile.NewEngine()
+	if c.Smart {
+		e.SetSmartCarrier(true)
+	}
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
 	}
@@ -482,6 +501,9 @@ type SolomonMode struct {
 	// HighSecurity and Shaping are StartWireGuard's arguments of those names (高安全模式; 流量整形).
 	HighSecurity bool
 	Shaping      int64
+	// Smart is 智能模式 as the app starts it (matrix smart:1): SetSolomonMode("smart"), ExperimentalSet's conditions
+	// hold "smart" and not "high", and SetSmartCarrier is on. HighSecurity stays as the row's hs: key sets it.
+	Smart bool
 	// FairQueue is the client's upstream fair queue (FQ-TUNNEL U).
 	FairQueue bool
 	// LossTolerantCC, when set, is the client's wg.LossTolerantCC (TCP-TERM's upload controller); nil: the build's
@@ -617,13 +639,11 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
 		conf.LossTolerantCC = m.LossTolerantCC
 		if m.AppExperiments {
-			cond := "cuven,https3"
-			if m.HighSecurity {
-				cond += ",high"
-			}
-			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: cond}
+			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: SolomonConditions(m)}
 		}
+		conf.Smart = m.Smart
 	}
+
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {
 		return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second, extraEnv...)

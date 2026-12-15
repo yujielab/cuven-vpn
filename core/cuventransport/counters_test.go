@@ -77,7 +77,10 @@ func TestRelayCounters(t *testing.T) {
 		"mirage_misses": 1, "twin_splices": 2, "twin_refused": 0,
 		// Real counters this run does not exercise: bb1 grants (downlink_cc.go), TCP-TERM losstol (trmController), Mirage on
 		// the QUIC port (mirage_quic.go).
-		"cc_trm_losstol": 0, "mirage_quic_splices": 0, "mirage_quic_refused": 0}
+		"cc_trm_losstol": 0, "mirage_quic_splices": 0, "mirage_quic_refused": 0,
+		// UDP-TERM (udp_term_egress.go), not served by this relay.
+		"udp_term_flows": 0, "udp_term_refused": 0, "udp_term_flow_limited": 0, "udp_term_dial_failed": 0,
+		"udp_term_dropped_up": 0, "udp_term_dropped_down": 0, "udp_term_idle_reaped": 0}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		got := counters.Snapshot()

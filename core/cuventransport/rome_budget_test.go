@@ -15,11 +15,11 @@ func TestRomeTotalBufferFor(t *testing.T) {
 		host  uint64
 		want  int
 	}{
-		{math.MaxInt64, 0, romeDefaultTotalBuffer},       // unknown host: the cap
-		{math.MaxInt64, 512 * mib, 64 * mib},             // an eighth of a small VPS
-		{math.MaxInt64, 8 << 30, romeDefaultTotalBuffer}, // capped on a large host
-		{math.MaxInt64, 64 * mib, session},               // never below one session's bound
-		{200 * mib, 8 << 30, 50 * mib},                   // GOMEMLIMIT decides when set
+		{math.MaxInt64, 0, romeDefaultTotalBuffer},                  // unknown host: the cap
+		{math.MaxInt64, 512 * mib, 64 * mib},                        // an eighth of a small VPS
+		{math.MaxInt64, 8 << 30, romeDefaultTotalBuffer},            // capped on a large host
+		{math.MaxInt64, 64 * mib, max(session, romeMinTotalBuffer)}, // never below one session's bound or the floor
+		{200 * mib, 8 << 30, 50 * mib},                              // GOMEMLIMIT decides when set
 	} {
 		if got := romeTotalBufferFor(c.goMem, c.host, session); got != c.want {
 			t.Errorf("GOMEMLIMIT %d, host %d: %d MiB, want %d MiB", c.goMem, c.host, got/mib, c.want/mib)

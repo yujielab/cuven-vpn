@@ -166,9 +166,9 @@ func (k *keepBuffer) dropLocked() {
 func streamWindowLimit(set rome.Settings) uint64 {
 	rb := set[rome.SettingResumeBuffer]
 	if rb == 0 {
-		return maxReceiveWindow
+		return receiveWindowCap()
 	}
-	return min(rb/4*3, maxReceiveWindow)
+	return min(rb/4*3, receiveWindowCap())
 }
 
 // streamWindow is Config.streamWindow: the session's limit, and whether the server's SETTINGS gave it yet.

@@ -339,3 +339,18 @@ func TestEnrollAdminRecoverAndLock(t *testing.T) {
 func curve25519PublicKey(private []byte) ([]byte, error) {
 	return curve25519.X25519(private, curve25519.Basepoint)
 }
+
+// TestEnrollAdminNoAlternates pins security review M6 for enrolment codes, which are made to be shared: the admin
+// has no flag that puts an alternate relay address in a code, and its codes carry none.
+func TestEnrollAdminNoAlternates(t *testing.T) {
+	f := newAdminFixture(t)
+	f.fails("invalid flags", append(append([]string{"code-add"}, serverArgs...), "-alt-host", "198.51.100.7", "office")...)
+	stdout, _ := f.ok(append(append([]string{"code-add"}, serverArgs...), "office")...)
+	body, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(strings.TrimSpace(stdout), cuvenpayload.Prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"ha"`) {
+		t.Fatalf("an enrolment code carries alternates: %s", body)
+	}
+}

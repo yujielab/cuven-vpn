@@ -10,6 +10,7 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // A device that connects again from the same address and port to the same destination, after a connection the
@@ -18,6 +19,8 @@ import (
 // SYN in TIME_WAIT only to a listening endpoint, and a forwarder has none, so every SYN of the new connection was
 // dropped until the 60 s had passed (the fieldlab's page cell: one 50-connection page in about 30 took 68 s).
 func TestTCPSameTupleAfterRemoteClose(t *testing.T) {
+	SetNoTimeWait(true)
+	t.Cleanup(func() { SetNoTimeWait(true) })
 	for _, dialFirst := range []bool{false, true} {
 		name := map[bool]string{false: "accept first", true: "dial first"}[dialFirst]
 		t.Run(name, func(t *testing.T) {
@@ -73,5 +76,32 @@ func TestTCPSameTupleAfterRemoteClose(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The switch: on (the default) no TIME_WAIT; off, gVisor's 60 s.
+func TestNoTimeWaitSwitch(t *testing.T) {
+	if !noTimeWait.Load() {
+		t.Fatal("no TIME_WAIT is not the default")
+	}
+	for _, on := range []bool{false, true} {
+		SetNoTimeWait(on)
+		pipe, err := open(t.Context(), newFakeRelay(t).transport(), Options{})
+		SetNoTimeWait(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got tcpip.TCPTimeWaitTimeoutOption
+		if err := pipe.stack.TransportProtocolOption(tcp.ProtocolNumber, &got); err != nil {
+			t.Fatal(err)
+		}
+		_ = pipe.Close()
+		want := tcpip.TCPTimeWaitTimeoutOption(tcp.DefaultTCPTimeWaitTimeout)
+		if on {
+			want = 0
+		}
+		if got != want {
+			t.Fatalf("switch %v: TIME_WAIT %v, want %v", on, time.Duration(got), time.Duration(want))
+		}
 	}
 }

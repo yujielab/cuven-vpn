@@ -43,8 +43,8 @@ const (
 
 var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
 
-// SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno (the default), 1
-// 断路器, 2 BBRv3, 3 自动. It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
+// SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno, 1 断路器, 2 BBRv3,
+// 3 自动 (a new engine's default, defaultTunnelCC; the extension calls this only for a choice the user made). It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
 // download by asking the relay in the NEG bits, which it may not grant. 高安全模式 (StartWireGuard's highSecurity) always
 // runs NewReno and asks for nothing. It returns an error for other values and once the engine has started.
 func (e *Engine) SetTunnelCC(mode int64) error {

@@ -109,9 +109,6 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	args := NamespaceArgs(b.ClientNS, self())
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(CleanEnv(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
-	if v := os.Getenv("CUVEN_FIELDLAB_SLOW_LOG"); v != "" { // roles.go slowObject: a diagnostic, off by default
-		cmd.Env = append(cmd.Env, "CUVEN_FIELDLAB_SLOW_LOG="+v)
-	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -154,6 +151,10 @@ func CleanEnv() []string {
 type ConnectError struct{ error }
 
 func (e ConnectError) Unwrap() error { return e.error }
+
+// ConnectFailure wraps err as a ConnectError, for rows of other packages whose client reports that its session did
+// not come up across the path.
+func ConnectFailure(err error) error { return ConnectError{err} }
 
 // CheckVia confirms that s's requests reach the origin from s.Via. A request that fails or times out over the
 // tunnel is a ConnectError; one that arrives from the wrong address (a client that went another way, such as

@@ -353,13 +353,28 @@ func TestSessionEarlyFailsClosedWithoutPQ(t *testing.T) {
 	}
 	answer(ctrl, http.StatusOK)
 	_ = c.Close() // the handshake completed with a classical group: the carrier closes the connection
+	// With early flows (built in) Start returns once the flight is offered, before the server's answer; either way
+	// the connection must never be installed and the session must end with an error.
 	select {
 	case err := <-started:
 		if err == nil {
-			t.Fatal("a connection without the PQ group was used")
+			select {
+			case <-s.Done():
+			case <-time.After(3 * time.Second):
+				t.Fatal("attach did not fail")
+			}
+			if s.Err() == nil {
+				t.Fatal("the session ended without an error")
+			}
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("attach did not fail")
+	}
+	s.mu.Lock()
+	installed := s.att != nil
+	s.mu.Unlock()
+	if installed {
+		t.Fatal("a connection without the PQ group was used")
 	}
 	if store.puts() != 0 {
 		t.Fatal("the spent ticket was put back")

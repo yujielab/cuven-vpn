@@ -1,0 +1,154 @@
+package wg
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go"
+)
+
+// 断网快速恢复 (Solomon reconnect track; quic-go patch 37, Config.ProbeCeiling): the HTTPS/3 carrier's interval
+// between application-data PTO probes stops growing at the ceiling for quicProbeWindow from the first PTO of a run,
+// and the first 1-RTT packet heard from the relay while PTOs run sends one probe at once. Without it quic-go doubles
+// the interval up to 60 s: after a 10 s outage the client's next probe is seconds away, and a window full of packets
+// lost in the outage sends nothing until then. The relay's side is cuven-wg-relay -quic-probe-ceiling. Off (zero)
+// by default; the lab row sets CUVEN_QUIC_PROBE_CEILING=ms, the app 实验性功能's outage-recover.
+//
+// The cost and the tell: during an outage with a probe outstanding, one probe packet per ceiling for at most
+// quicProbeWindow (at 200 ms about 75 packets) instead of quic-go's doubling series (about 6 in 15 s).
+var quicProbeCeiling atomic.Int64
+
+// quicProbeWindow is how long a run of PTOs probes at the ceiling: longer than the matrix's 10 s outage.
+const quicProbeWindow = 15 * time.Second
+
+// quicProbeJitter is the ceiling's jitter (quic-go patch 45) as a fraction of it: at 200 ms each interval is drawn
+// from 150–250 ms, so a dead path sees no fixed period.
+const quicProbeJitterDivisor = 4
+
+// probeDemandIdle is how long after the last inner packet sent the ceiling stays armed (Rome's recover-probe: only
+// while the session has demand). An idle tunnel's outage keeps quic-go's doubling backoff.
+const probeDemandIdle = 5 * time.Second
+
+// QUICProbeCeilingDefault is the ceiling the app's switch sets (Rome's recover-probe uses the same value).
+const QUICProbeCeilingDefault = 200 * time.Millisecond
+
+// SetQUICProbeCeiling sets the probe ceiling of HTTPS/3 carriers dialled from now on; zero or less is quic-go's
+// backoff.
+func SetQUICProbeCeiling(d time.Duration) { quicProbeCeiling.Store(int64(max(d, 0))) }
+
+// quicProbeSplit is P7's bounded probing (quic-go patch 46, docs/research/solomon-security-review.md M3): one probe
+// per PTO, doubling every second one, so an outage never sees more probe packets than quic-go's doubling pairs, while
+// the gaps between them are probed; the first packet heard while PTOs run is answered at once. The ceiling, if set,
+// wins.
+var quicProbeSplit atomic.Bool
+
+// SetQUICProbeSplit turns split probe pairs on for HTTPS/3 carriers dialled from now on.
+func SetQUICProbeSplit(on bool) { quicProbeSplit.Store(on) }
+
+// applyProbeCeiling sets the switch's ceiling on a carrier's QUIC configuration.
+func applyProbeCeiling(c *quic.Config) {
+	c.ProbeSplit = quicProbeSplit.Load() // quic-go patch 46
+	if d := time.Duration(quicProbeCeiling.Load()); d > 0 {
+		c.ProbeCeiling, c.ProbeCeilingWindow = d, quicProbeWindow
+		c.ProbeCeilingJitter = d / quicProbeJitterDivisor
+	}
+}
+
+// probeDemand arms a connection's probe ceiling while the tunnel carries inner data: from an inner packet sent until
+// probeDemandIdle after the last one. Patch 37 reads it on every PTO.
+type probeDemand struct {
+	conn *quic.Conn
+	ctx  context.Context
+	last atomic.Int64 // Unix nanoseconds of the latest touch
+	on   atomic.Bool
+	mu   sync.Mutex
+}
+
+// newProbeDemand returns the demand of a new carrier connection, disarmed; nil while the ceiling is off.
+func newProbeDemand(conn *quic.Conn, ctx context.Context) *probeDemand {
+	if conn == nil || quicProbeCeiling.Load() <= 0 {
+		return nil
+	}
+	conn.SetProbeDemand(false)
+	return &probeDemand{conn: conn, ctx: ctx}
+}
+
+// touch notes inner data sent now.
+func (d *probeDemand) touch(now time.Time) {
+	if d == nil {
+		return
+	}
+	d.last.Store(now.UnixNano())
+	if d.on.Load() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.on.Load() && d.ctx.Err() == nil {
+		d.on.Store(true)
+		d.conn.SetProbeDemand(true)
+		time.AfterFunc(probeDemandIdle, d.check)
+	}
+}
+
+// check disarms the ceiling once probeDemandIdle passed without a touch, or looks again later.
+func (d *probeDemand) check() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ctx.Err() != nil {
+		d.on.Store(false)
+		return
+	}
+	if idle := time.Since(time.Unix(0, d.last.Load())); idle < probeDemandIdle {
+		time.AfterFunc(probeDemandIdle-idle, d.check)
+		return
+	}
+	d.on.Store(false)
+	d.conn.SetProbeDemand(false)
+}
+
+// touchProbeDemand passes an inner send to the current HTTPS/3 carrier's demand, at most once a second.
+func (m *carrierManager) touchProbeDemand(now time.Time) {
+	if quicProbeCeiling.Load() <= 0 {
+		return
+	}
+	n := now.UnixNano()
+	if at := m.demandAt.Load(); n-at < int64(time.Second) || !m.demandAt.CompareAndSwap(at, n) {
+		return
+	}
+	if ac := m.current.Load(); ac != nil {
+		if c, ok := ac.conn.(*https3Carrier); ok {
+			c.demand.touch(now)
+		}
+	}
+}
+
+// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; built in, on by default (builtin.go); lab env
+// CUVEN_STALL_TCP_LEG=1, app 实验性功能's stall-tcp-leg): the pre-dial a QUIC stall starts beside its confirming probe
+// dials the relay's TCP carrier too, even on a network where QUIC worked. Without it that pre-dial is QUIC alone, so
+// when the network starts dropping UDP the swap waits for the failed QUIC legs and then the usual race's head start
+// before TCP is even dialled (in process, 80 ms path: about 2.8 s from the block to the next answer). The pre-dial's
+// existing bound holds: at most one speculative TCP connection per network per 60 s, closed when unused.
+var stallTCPLeg atomic.Bool
+
+// EnableStallTCPLeg turns 封锁快速切换 on or off for stalls from now on.
+func EnableStallTCPLeg(on bool) { stallTCPLeg.Store(on) }
+
+// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; built in, on by default; ported from the archived
+// ipblock prototype 92ac8842's EnableTermWatch): a TCP-TERM connection's sends (its CONNECT request, the app's bytes)
+// arm the stall watchdog as an envelope does. In shipped 标准 new TCP connections ride TCP-TERM streams, which bypass
+// the carrier manager's send bookkeeping, so a network that starts dropping UDP is never seen as a stall: in the lab
+// (cuven-matrix measure block, n=1 each) 标准 had not left HTTP/3 22.7 s and 30 s after the block.
+var termWatch atomic.Bool
+
+// EnableTermWatch makes TCP-TERM connections' sends arm the stall watchdog.
+func EnableTermWatch(on bool) { termWatch.Store(on) }
+
+// noteTermSend is called when a TCP-TERM connection sends towards the relay.
+func (m *carrierManager) noteTermSend() {
+	if m != nil && termWatch.Load() {
+		m.watchdog.NoteSend()
+	}
+}

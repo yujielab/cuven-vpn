@@ -49,9 +49,11 @@ func TestQuietAtEveryEntry(t *testing.T) {
 	t.Cleanup(sharedResolver.Close)
 
 	quiettest.Run(t, ".", map[string]func(){
-		"NewEngine":                  func() { NewEngine().Stop() },
-		"Engine.SetObfuscationLevel": func() { _ = NewEngine().SetObfuscationLevel(1) },
-		"Engine.RelayCoverLevel":     func() { engine.RelayCoverLevel() },
+		"NewEngine":                        func() { NewEngine().Stop() },
+		"Engine.SetObfuscationLevel":       func() { _ = NewEngine().SetObfuscationLevel(1) },
+		"Engine.SetAlternateEndpoints":     func() { _ = NewEngine().SetAlternateEndpoints("") },
+		"Engine.LearnedAlternateEndpoints": func() { _, _ = NewEngine().LearnedAlternateEndpoints() },
+		"Engine.RelayCoverLevel":           func() { engine.RelayCoverLevel() },
 		"Engine.SetTransportPreference": func() {
 			_ = NewEngine().SetTransportPreference(transportAuto)
 		},
@@ -73,12 +75,18 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetCarrierSwitch":            func() { SetCarrierSwitch(true, true) },
 		"SetFlowFairQueue":            func() { SetFlowFairQueue(true) },
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
-		"Engine.PathAtRisk":           func() { engine.PathAtRisk() },
-		"SetIdleQuiet":                func() { SetIdleQuiet(true) },
-		"SetSleepTrim":                func() { SetSleepTrim(true) },
-		"Engine.NetworkChanged":       func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
-		"Engine.PathCostChanged":      func() { engine.PathCostChanged(0) },
-		"Engine.SetTunnelCC":          func() { _ = NewEngine().SetTunnelCC(0) },
+		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
+		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
+		"SetSolomonMode":              func() { _ = SetSolomonMode("") },
+		"Engine.RelayGrantedSpeculative": func() {
+			engine.RelayGrantedSpeculative()
+		},
+		"Engine.PathAtRisk":      func() { engine.PathAtRisk() },
+		"SetIdleQuiet":           func() { SetIdleQuiet(true) },
+		"SetSleepTrim":           func() { SetSleepTrim(true) },
+		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
@@ -91,6 +99,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.SwitchProtocol":     func() { _ = engine.SwitchProtocol("x") },
 		"Engine.ProtocolState":      func() { _ = engine.ProtocolState() },
 		"RomeLinkSummary":           func() { _, _ = RomeLinkSummary("") },
+		"SetRomeExperiments":        func() { SetRomeExperiments("") },
 		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
 		"GCArmStats":                func() { _ = GCArmStats() },
 		"LastPanic":                 func() { _ = LastPanic() },

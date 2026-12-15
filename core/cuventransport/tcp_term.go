@@ -34,7 +34,11 @@ const (
 	tcpTermDialTimeout = 10 * time.Second
 )
 
-var errTCPTermIdle = errors.New("idle")
+var (
+	errTCPTermIdle = errors.New("idle")
+	// errTCPTermShare closes a stream whose place a session below its share of the global cap took (admit).
+	errTCPTermShare = errors.New("share")
+)
 
 // TCPTermRaiseStreams is the concurrent stream limit an authorized trm session's connection is raised to (quic-go
 // patch 27, at most tcpTermSessionStreams; TCP-TERM.md), set by the relay's -tcp-termination-streams. 0 leaves the
@@ -48,8 +52,16 @@ var TCPTermDestinationCC = "bbr"
 
 // TCPTermCopyBuffer is each direction's copy buffer (r17, -tcp-termination-buffer): 64 KiB by default (32 KiB before),
 // so one read from a fast destination fills larger QUIC stream writes with half the system calls. Set before the
-// relay starts; the pool takes the value at first use.
-var TCPTermCopyBuffer = 64 << 10
+// relay starts; the pool takes the value at first use. Atomic: a test may change it while another test's handlers
+// still allocate buffers.
+var TCPTermCopyBuffer = func() *atomic.Int64 { var n atomic.Int64; n.Store(64 << 10); return &n }()
+
+// TCPTermReadAhead (Solomon CPU, -tcp-termination-readahead; off by default) reads each CONNECT stream's upload
+// through quic-go patch 44 (http3.Stream.SetReadAhead), as Rome's readahead-relay does for its flows: the client
+// writes about one TCP segment per DATA frame, so without it the relay parses one frame and writes to the
+// destination once per received packet. With it one Read returns every DATA frame already buffered. The bytes on the
+// wire do not change.
+var TCPTermReadAhead atomic.Bool
 
 // tcpTermDialer is the dialer toward destinations: no MPTCP (C32, as an ordinary client), TCP keepalive, and
 // TCPTermDestinationCC set before the SYN.
@@ -61,10 +73,15 @@ func tcpTermDialer() *net.Dialer {
 
 // tcpTermination is the relay-wide state: the global stream cap, the egress policy and the dialer.
 type tcpTermination struct {
-	limit  int64
-	active atomic.Int64
-	egress *egressPolicy
-	dial   func(ctx context.Context, address string) (net.Conn, error)
+	limit int64
+	// mu guards active, holders and every session's streams and closed: admission at the global cap weighs one
+	// session's streams against the others' (admit).
+	mu     sync.Mutex
+	active atomic.Int64 // changed with mu held
+	// holders are the sessions holding at least one stream.
+	holders map[*tcpTermSession]struct{}
+	egress  *egressPolicy
+	dial    func(ctx context.Context, address string) (net.Conn, error)
 	// bound is set when dials leave from an exit address (RelayConfig.ExitAddresses): local == remote then no
 	// longer reveals an own destination, so the host's addresses are read again after each dial.
 	bound bool
@@ -76,10 +93,10 @@ type tcpTermination struct {
 // newTCPTermination returns the relay-wide state for maxPeers sessions: the global cap is min(maxPeers × 128,
 // carrierWindowBudget() / 64 KiB) streams (R1: from host memory).
 func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counters *RelayCounters) *tcpTermination {
-	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*int64(TCPTermCopyBuffer)))
+	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*TCPTermCopyBuffer.Load()))
 	dialer := tcpTermDialer()
 	return &tcpTermination{
-		limit: max(limit, 1), egress: egress, counters: counters, now: time.Now,
+		limit: max(limit, 1), holders: map[*tcpTermSession]struct{}{}, egress: egress, counters: counters, now: time.Now,
 		dial: func(ctx context.Context, address string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", address)
 		},
@@ -110,10 +127,32 @@ type tcpTermSession struct {
 	authorization string
 	authorized    chan struct{}
 	ctx           context.Context
-	mu            sync.Mutex
-	streams       map[*termStream]struct{}
-	closed        bool
+	mu            sync.Mutex // guards authorization
+	// streams and closed are guarded by term.mu.
+	streams map[*termStream]struct{}
+	closed  bool
+	// udp is set when the session was granted utm (UDP-TERM, udp_term.go).
+	udp atomic.Pointer[udpTermGrant]
+	// repeat is set when the session was granted dup (LOSSY-E): each CONNECT stream's first TCPTermRepeat bytes are sent
+	// once more, FlowDupSpacing after they left (quic-go patch 38), as the flow-start WireGuard messages are.
+	repeat atomic.Bool
 }
+
+// TCPTermRepeat is how much of a TCP-TERM stream's start is sent twice under dup, each way: the CONNECT request
+// with the first bytes of the app's data, and the 200 with the first bytes of the destination's answer. Its 1200 B
+// are one packet's worth: the flight a warm connect waits on, whose loss would otherwise cost a loss-detection
+// round trip or a PTO. 0 turns the copy off (the in-process A/B, wg TestWarmLossLab).
+var TCPTermRepeat = func() *atomic.Int64 { var n atomic.Int64; n.Store(1200); return &n }()
+
+// TCPTermRepeatCopies is how many copies each of those bytes gets, each 8–15 ms after the one before: 2 (in process,
+// 80 ms, 10 % loss, n=400 paired: 92 → 88 ms, tails over 1.5 RTT 16 → 3; 3 % loss unchanged).
+var TCPTermRepeatCopies = func() *atomic.Int64 { var n atomic.Int64; n.Store(2); return &n }()
+
+// TCPTermRepeatBusy skips a copy when the connection sent more than this many bytes between the first copy and the
+// copy's time (8–15 ms): about 6 full packets, far more than a lone flight's, and less than a link-bound page load
+// sends in that window at a few Mbit/s, which pays for every repeated byte and detects its losses from the packets
+// that follow anyway.
+const TCPTermRepeatBusy = 8 << 10
 
 type termStream struct {
 	last   atomic.Int64 // Unix nanoseconds of the last byte either way
@@ -144,6 +183,24 @@ func (s *tcpTermSession) setAuthorization(authorization string) {
 	}
 }
 
+// authorizeWhenConfirmed gives an early session its bearer once confirmed (the handshake) is closed: bearer's result,
+// or "" when it fails. "" authorizes no CONNECT stream (https3Relay.serveConnectTCP answers them 503), and the
+// session's streams stop waiting tcpTermAuthorizationWait each for a bearer that would never come. It gives up when
+// ctx ends first.
+func (s *tcpTermSession) authorizeWhenConfirmed(ctx context.Context, confirmed <-chan struct{},
+	bearer func() (string, error)) {
+	select {
+	case <-confirmed:
+	case <-ctx.Done():
+		return
+	}
+	authorization, err := bearer()
+	if err != nil {
+		authorization = ""
+	}
+	s.setAuthorization(authorization)
+}
+
 // tcpTermAuthorizationWait bounds a CONNECT stream's wait for an early session's bearer: the stream is 1-RTT data,
 // so the handshake is complete when it arrives and the wait is the bearer's computation.
 const tcpTermAuthorizationWait = 2 * time.Second
@@ -171,49 +228,97 @@ func (s *tcpTermSession) awaitAuthorization(ctx context.Context) (authorization 
 	return s.authorization, true
 }
 
-// close ends every stream of the session.
+// close ends every stream of the session; each frees its place as its handler returns (leave).
 func (s *tcpTermSession) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.term.mu.Lock()
+	defer s.term.mu.Unlock()
 	s.closed = true
 	for st := range s.streams {
 		st.cancel(context.Canceled)
 	}
 }
 
-// admit takes a place for a new stream: within the session's 128 (closing its longest-idle stream when all are
-// taken, R1) and the global cap. It reports false at the global cap or for a closed session (503).
+// admit takes a place for a new stream. It reports false (503: the device sends the SYN through WireGuard) for a
+// closed session, or at the global cap for a session already holding its share of it.
+//   - A session whose 128 places are taken closes its longest-idle stream for the newcomer (R1).
+//   - At the global cap, a session holding fewer streams than its share takes the place of the longest-idle stream
+//     of the session holding the most, which holds more than its share. The share is the cap divided among the
+//     sessions holding streams, this one included. Below the cap a session may hold more than its share, but a
+//     few busy devices can no longer keep every place from another device's new connections.
 func (s *tcpTermSession) admit(st *termStream) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	t := s.term
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if s.closed {
 		return false
 	}
 	if len(s.streams) >= tcpTermSessionStreams {
-		var idlest *termStream
-		for o := range s.streams {
-			if idlest == nil || o.last.Load() < idlest.last.Load() {
-				idlest = o
-			}
+		s.dropIdlest(errTCPTermIdle)
+	} else if t.active.Load() >= t.limit {
+		most := t.aboveShare(s)
+		if most == nil {
+			return false
 		}
-		idlest.cancel(errTCPTermIdle)
-		delete(s.streams, idlest)
-		s.term.active.Add(-1)
-	}
-	if s.term.active.Add(1) > s.term.limit {
-		s.term.active.Add(-1)
-		return false
+		most.dropIdlest(errTCPTermShare)
 	}
 	s.streams[st] = struct{}{}
+	t.holders[s] = struct{}{}
+	t.active.Add(1)
 	return true
 }
 
+// aboveShare returns the session holding the most streams when s holds fewer than its share of the global cap and
+// that session more; nil otherwise. The share is the cap divided among the sessions holding streams, s included, and
+// at least 1. With t.mu held.
+func (t *tcpTermination) aboveShare(s *tcpTermSession) *tcpTermSession {
+	sessions := int64(len(t.holders))
+	if _, ok := t.holders[s]; !ok {
+		sessions++
+	}
+	share := max(t.limit/sessions, 1)
+	if int64(len(s.streams)) >= share {
+		return nil
+	}
+	var most *tcpTermSession
+	for o := range t.holders {
+		if most == nil || len(o.streams) > len(most.streams) {
+			most = o
+		}
+	}
+	if most == nil || int64(len(most.streams)) <= share {
+		return nil
+	}
+	return most
+}
+
+// dropIdlest closes the session's longest-idle stream with cause and frees its place. The session holds at least
+// one stream; t.mu is held.
+func (s *tcpTermSession) dropIdlest(cause error) {
+	var idlest *termStream
+	for o := range s.streams {
+		if idlest == nil || o.last.Load() < idlest.last.Load() {
+			idlest = o
+		}
+	}
+	idlest.cancel(cause)
+	s.remove(idlest)
+}
+
+// remove frees st's place. With s.term.mu held.
+func (s *tcpTermSession) remove(st *termStream) {
+	delete(s.streams, st)
+	s.term.active.Add(-1)
+	if len(s.streams) == 0 {
+		delete(s.term.holders, s)
+	}
+}
+
+// leave frees st's place unless admit already gave it to another stream.
 func (s *tcpTermSession) leave(st *termStream) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.term.mu.Lock()
+	defer s.term.mu.Unlock()
 	if _, ok := s.streams[st]; ok {
-		delete(s.streams, st)
-		s.term.active.Add(-1)
+		s.remove(st)
 	}
 }
 
@@ -261,6 +366,12 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
+	if n := TCPTermRepeat.Load(); n > 0 && s.repeat.Load() {
+		if q := stream.QUICStream(); q != nil {
+			q.SetRepeat(int(n), FlowDupSpacing, TCPTermRepeatBusy)
+			q.SetRepeatCopies(int(TCPTermRepeatCopies.Load()))
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
 		return
@@ -270,6 +381,9 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	// 80 ms, zero-window persists at the app). The connection's window, raised once for the carrier within the
 	// window budget, still bounds what all streams hold together.
 	raiseConnectWindow(w)
+	if TCPTermReadAhead.Load() {
+		stream.SetReadAhead() // at the body's first frame boundary, before splice reads it
+	}
 	splice(ctx, cancel, st, stream, dest, t.now)
 }
 
@@ -315,7 +429,7 @@ func refuseConnect(w http.ResponseWriter, status int) {
 	_ = http.NewResponseController(w).Flush()
 }
 
-var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, max(TCPTermCopyBuffer, 4<<10)); return &b }}
+var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, max(int(TCPTermCopyBuffer.Load()), 4<<10)); return &b }}
 
 // splice copies both ways until both are done or ctx ends: a FIN becomes a FIN (stream close, CloseWrite), an
 // error or a cancellation an abort of both sides (RST_STREAM, a TCP reset).

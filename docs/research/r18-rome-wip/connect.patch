@@ -1,0 +1,1906 @@
+diff --git a/core/cuventransport/rome_early_gate.go b/core/cuventransport/rome_early_gate.go
+new file mode 100644
+index 00000000..beb5e72d
+--- /dev/null
++++ b/core/cuventransport/rome_early_gate.go
+@@ -0,0 +1,112 @@
++package cuventransport
++
++import (
++	"errors"
++	"io"
++
++	"github.com/yujielab/cuven-vpn/core/rome"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// expEarlyGate is the relay's R18 experiment switch (core/rome/exp, off by default) that makes the relay itself
++// keep to what is safe in a 0-RTT flight (rome/early.go), whatever the client sent.
++//
++// Without it a flow requested in 0-RTT data is served as any other: its destination is dialed and its optimistic
++// bytes are written there before the handshake completes (ROME-v1 §8.3). The only guard against a replayed flight
++// is then the ticket's single use (rome.UsedTickets, which refuses when full rather than forget). That makes the
++// relay serve a flight at most once; it does not stop the copy from being the one served while the real client,
++// refused, sends its flows again on a new connection, so what the flight carried can reach the destination twice.
++//
++// With it, a flow whose request arrived before its connection's handshake completed gets its destination dialed at
++// once (a TCP connection that may open twice does no harm), and of its uplink only a leading TLS ClientHello record
++// (rome.ClientHelloLen) is written to the destination before the handshake completes. Every other byte waits for the
++// client's Finished, which no copy of the flight can produce: from then on the flight is known to be the client's
++// own and not a replay. A flight whose handshake never completes delivers nothing else, and its flows end with its
++// connection. The cost to an honest client is nothing: its own handshake completes one round trip after the flight.
++const expEarlyGate = "early-gate"
++
++var errRomeEarlyGate = errors.New("Rome early flow ended before its handshake completed")
++
++// romeEarlyGate is a flow's uplink as the early gate lets it through.
++type romeEarlyGate struct {
++	r       io.Reader
++	done    <-chan struct{} // the connection's handshake completed
++	end     [2]<-chan struct{}
++	open    bool
++	decided bool
++	allow   int    // bytes of the ClientHello record still to pass before the handshake completes
++	held    []byte // read, and waiting for the handshake
++	err     error  // the read error that came with held
++}
++
++// earlyGate returns the uplink reader for a flow on rc: r itself unless the switch is on and the request came before
++// the connection's handshake completed.
++func (s *RomeServer) earlyGate(rc *romeConn, sess *romeSession, r io.Reader) io.Reader {
++	if rc.carrier != romeQ || rc.quic == nil || !exp.On(expEarlyGate) {
++		return r
++	}
++	select {
++	case <-rc.quic.HandshakeComplete():
++		return r
++	default:
++	}
++	return &romeEarlyGate{r: r, done: rc.quic.HandshakeComplete(),
++		end: [2]<-chan struct{}{sess.done, rc.quic.Context().Done()}}
++}
++
++func (g *romeEarlyGate) Read(p []byte) (int, error) {
++	if len(p) == 0 {
++		return 0, nil
++	}
++	if !g.open {
++		select {
++		case <-g.done:
++			g.open = true
++		default:
++		}
++	}
++	if len(g.held) > 0 || g.err != nil {
++		return g.release(p)
++	}
++	n, err := g.r.Read(p)
++	if g.open || n == 0 {
++		return n, err
++	}
++	if !g.decided {
++		g.decided = true
++		g.allow = rome.ClientHelloLen(p[:n])
++	}
++	if n <= g.allow {
++		g.allow -= n
++		return n, err
++	}
++	pass := g.allow
++	g.allow = 0
++	g.held, g.err = append(g.held[:0], p[pass:n]...), err
++	if pass > 0 {
++		return pass, nil
++	}
++	return g.release(p)
++}
++
++// release returns the held bytes once the handshake completed.
++func (g *romeEarlyGate) release(p []byte) (int, error) {
++	if !g.open {
++		select {
++		case <-g.done:
++			g.open = true
++		case <-g.end[0]:
++			return 0, errRomeEarlyGate
++		case <-g.end[1]:
++			return 0, errRomeEarlyGate
++		}
++	}
++	n := copy(p, g.held)
++	g.held = g.held[n:]
++	if len(g.held) > 0 {
++		return n, nil
++	}
++	err := g.err
++	g.held, g.err = nil, nil
++	return n, err
++}
+diff --git a/core/cuventransport/rome_early_gate_test.go b/core/cuventransport/rome_early_gate_test.go
+new file mode 100644
+index 00000000..e9a35c97
+--- /dev/null
++++ b/core/cuventransport/rome_early_gate_test.go
+@@ -0,0 +1,100 @@
++package cuventransport
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	"testing"
++	"time"
++)
++
++// gateRead reads from g on a goroutine: the result, or nothing while the gate holds.
++func gateRead(g io.Reader) <-chan []byte {
++	out := make(chan []byte, 1)
++	go func() {
++		b := make([]byte, 4096)
++		n, _ := g.Read(b)
++		out <- b[:n]
++	}()
++	return out
++}
++
++// The early gate lets a leading TLS ClientHello record through before the handshake completes and holds every other
++// byte until it does; a flight whose handshake never completes delivers nothing else.
++func TestRomeEarlyGate(t *testing.T) {
++	hello := append([]byte{0x16, 3, 1, 0, 64, 0x01, 0, 0, 60}, make([]byte, 60)...)
++	behind := []byte{0x17, 3, 3, 0, 2, 7, 7}
++	newGate := func(chunks ...[]byte) (*romeEarlyGate, chan struct{}, chan struct{}) {
++		r, w := io.Pipe()
++		go func() {
++			for _, c := range chunks {
++				_, _ = w.Write(c)
++			}
++			_ = w.Close()
++		}()
++		done, end := make(chan struct{}), make(chan struct{})
++		return &romeEarlyGate{r: r, done: done, end: [2]<-chan struct{}{end, nil}}, done, end
++	}
++	held := func(c <-chan []byte) {
++		t.Helper()
++		select {
++		case b := <-c:
++			t.Fatalf("%d bytes passed before the handshake completed: %x", len(b), b)
++		case <-time.After(50 * time.Millisecond):
++		}
++	}
++
++	// A hello in two segments, with early data behind it in the second.
++	g, done, _ := newGate(hello[:40], append(append([]byte(nil), hello[40:]...), behind...))
++	if b := <-gateRead(g); !bytes.Equal(b, hello[:40]) {
++		t.Fatalf("first segment: %x", b)
++	}
++	if b := <-gateRead(g); !bytes.Equal(b, hello[40:]) {
++		t.Fatalf("second segment: %x", b)
++	}
++	next := gateRead(g)
++	held(next)
++	close(done)
++	if b := <-next; !bytes.Equal(b, behind) {
++		t.Fatalf("after the handshake: %x", b)
++	}
++	if n, err := g.Read(make([]byte, 8)); n != 0 || err != io.EOF {
++		t.Fatalf("end of the uplink: %d %v", n, err)
++	}
++
++	// Plaintext waits whole, and arrives whole.
++	g, done, _ = newGate([]byte("GET 1\n"))
++	next = gateRead(g)
++	held(next)
++	close(done)
++	if b := <-next; string(b) != "GET 1\n" {
++		t.Fatalf("after the handshake: %q", b)
++	}
++
++	// A first read too short to tell is not a hello.
++	g, done, _ = newGate(hello[:5], hello[5:])
++	next = gateRead(g)
++	held(next)
++	close(done)
++	if b := <-next; !bytes.Equal(b, hello[:5]) {
++		t.Fatalf("after the handshake: %x", b)
++	}
++
++	// The flight's connection ends before its handshake completes (a replayed flight): nothing was delivered.
++	g, _, end := newGate([]byte("POST /pay HTTP/1.1\r\n\r\n"))
++	next = gateRead(g)
++	held(next)
++	close(end)
++	if b := <-next; len(b) != 0 {
++		t.Fatalf("%d bytes of a flight that never completed its handshake were delivered", len(b))
++	}
++	if _, err := g.Read(make([]byte, 8)); !errors.Is(err, errRomeEarlyGate) {
++		t.Fatalf("read after the end: %v", err)
++	}
++
++	// An uplink that only ends (the CONNECT alone, then FIN) passes.
++	g, _, _ = newGate()
++	if n, err := g.Read(make([]byte, 8)); n != 0 || err != io.EOF {
++		t.Fatalf("empty uplink: %d %v", n, err)
++	}
++}
+diff --git a/core/cuventransport/rome_tcp.go b/core/cuventransport/rome_tcp.go
+index d2be8981..3408ed76 100644
+--- a/core/cuventransport/rome_tcp.go
++++ b/core/cuventransport/rome_tcp.go
+@@ -79,7 +79,7 @@ func (s *RomeServer) serveTCPFlow(w http.ResponseWriter, r *http.Request, rc *ro
+ 		}
+ 	}()
+ 	if rc.carrier == romeQ {
+-		s.pipeH3(w, conn, sess)
++		s.pipeH3(w, conn, rc, sess)
+ 		return
+ 	}
+ 	s.pipeH2(w, r, conn, sess)
+@@ -168,7 +168,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request,
+ 			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+ 			return
+ 		}
+-		go f.uplink(st, str)
++		go f.uplink(st, s.earlyGate(rc, sess, str))
+ 		<-st.ended
+ 		return
+ 	}
+@@ -204,7 +204,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request,
+ }
+ 
+ // pipeH3 copies between the destination and the flow's HTTP/3 stream.
+-func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSession) {
++func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, sess *romeSession) {
+ 	str := w.(http3.HTTPStreamer).HTTPStream()
+ 	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
+ 	w.WriteHeader(http.StatusOK)
+@@ -217,7 +217,7 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSess
+ 	wg.Add(1)
+ 	go func() { // client to destination
+ 		defer wg.Done()
+-		_, err := copyBuffered(conn, str, nil)
++		_, err := copyBuffered(conn, s.earlyGate(rc, sess, str), nil)
+ 		if err == nil {
+ 			romeCloseWrite(conn) // the client's FIN
+ 			return
+diff --git a/core/rome/early.go b/core/rome/early.go
+new file mode 100644
+index 00000000..6e399ca4
+--- /dev/null
++++ b/core/rome/early.go
+@@ -0,0 +1,38 @@
++package rome
++
++// Early flow data (ROME-v1 §8.3; R18 experiments early-flows and early-gate).
++//
++// A 0-RTT flight can be recorded and sent again by anyone on the path. The relay accepts a ticket once (UsedTickets),
++// so of the original and its copies at most one is served; but the copy can be the one served, while the client,
++// refused, logs in again and asks for its flows again. What a flow sends before the handshake completes may
++// therefore reach its destination twice, on two connections. That is harmless for exactly two things: nothing at
++// all (the CONNECT alone: the destination sees one more TCP connection open and close, which a retransmitted SYN or
++// TCP Fast Open, RFC 7413 §2.1 and §6.3, already do to it), and a TLS ClientHello, which changes nothing at the
++// destination: a second handshake starts that only the holder of the hello's key share can finish (the reason RFC
++// 7413 names TLS as a use that tolerates duplicated SYN data). Everything else waits for the handshake: an HTTP
++// request, a TLS 1.3 client's own early data (the records after the hello), any other protocol's first bytes.
++
++// MaxEarlyFlowData is the most optimistic data a flow may carry in a 0-RTT flight (§8.3).
++const MaxEarlyFlowData = 16 << 10
++
++// ClientHelloLen returns how many of b's leading bytes, the first bytes of a TCP flow's uplink, are a TLS record
++// holding a ClientHello and nothing after it; 0 when b does not start with one, when fewer than nine bytes are there
++// to tell, or when the record is larger than MaxEarlyFlowData. The record need not be complete in b. A ClientHello
++// split over several records counts up to the end of its first record.
++func ClientHelloLen(b []byte) int {
++	const (
++		recordHandshake = 0x16
++		typeClientHello = 0x01
++	)
++	if len(b) < 9 || b[0] != recordHandshake || b[1] != 0x03 || b[2] > 0x04 || b[5] != typeClientHello {
++		return 0
++	}
++	record := int(b[3])<<8 | int(b[4])
++	message := int(b[6])<<16 | int(b[7])<<8 | int(b[8])
++	// A hello has at least a version, a random and three length fields; the record holds the hello or its first
++	// part, never another message behind it.
++	if message < 38 || record < 4 || record > 4+message || 5+record > MaxEarlyFlowData {
++		return 0
++	}
++	return 5 + record
++}
+diff --git a/core/rome/early_test.go b/core/rome/early_test.go
+new file mode 100644
+index 00000000..f29a687b
+--- /dev/null
++++ b/core/rome/early_test.go
+@@ -0,0 +1,57 @@
++package rome
++
++import (
++	"crypto/tls"
++	"net"
++	"testing"
++	"time"
++)
++
++// A real ClientHello (crypto/tls, with its X25519MLKEM768 key share) is recognized whole; what is not one is not.
++func TestClientHelloLen(t *testing.T) {
++	a, b := net.Pipe()
++	defer a.Close()
++	defer b.Close()
++	go func() {
++		_ = tls.Client(a, &tls.Config{ServerName: "example.org", MinVersion: tls.VersionTLS13}).Handshake()
++	}()
++	_ = b.SetReadDeadline(time.Now().Add(5 * time.Second))
++	hello := make([]byte, 8<<10)
++	n, err := b.Read(hello)
++	if err != nil {
++		t.Fatal(err)
++	}
++	hello = hello[:n]
++	if got := ClientHelloLen(hello); got != n {
++		t.Fatalf("a %d-byte ClientHello record counted as %d", n, got)
++	}
++	if got := ClientHelloLen(hello[:200]); got != n {
++		t.Fatalf("the hello's first part: %d, want the record's %d", got, n)
++	}
++	if got := ClientHelloLen(append(append([]byte(nil), hello...), 0x17, 3, 3, 0, 1, 0)); got != n {
++		t.Fatalf("early data behind the hello counted: %d, want %d", got, n)
++	}
++	for name, b := range map[string][]byte{
++		"empty":         nil,
++		"short":         hello[:8],
++		"http":          []byte("GET / HTTP/1.1\r\nHost: example.org\r\n\r\n"),
++		"lab probe":     []byte("GET 1\n"),
++		"server hello":  append([]byte{0x16, 3, 3, 0, 60, 0x02, 0, 0, 56}, make([]byte, 56)...),
++		"app data":      append([]byte{0x17, 3, 3, 0, 60, 0x01, 0, 0, 56}, make([]byte, 56)...),
++		"ssl2":          append([]byte{0x80, 0x2e, 0x01, 0x00, 0x02}, make([]byte, 60)...),
++		"tiny hello":    {0x16, 3, 1, 0, 8, 0x01, 0, 0, 4, 0, 0, 0, 0},
++		"two messages":  append([]byte{0x16, 3, 1, 0, 100, 0x01, 0, 0, 40}, make([]byte, 100)...),
++		"over the cap":  append([]byte{0x16, 3, 1, 0x40, 0x00, 0x01, 0, 0x3f, 0xfc}, make([]byte, 100)...),
++		"empty record":  {0x16, 3, 1, 0, 0, 0x01, 0, 0, 40},
++		"wrong version": append([]byte{0x16, 2, 0, 0, 60, 0x01, 0, 0, 56}, make([]byte, 56)...),
++	} {
++		if got := ClientHelloLen(b); got != 0 {
++			t.Errorf("%s: counted %d bytes as a ClientHello", name, got)
++		}
++	}
++	// A hello split over records: the first record only.
++	split := append([]byte{0x16, 3, 1, 0, 50, 0x01, 0, 1, 0}, make([]byte, 300)...)
++	if got := ClientHelloLen(split); got != 55 {
++		t.Fatalf("split hello: %d, want 55", got)
++	}
++}
+diff --git a/core/romeclient/connect_time_test.go b/core/romeclient/connect_time_test.go
+new file mode 100644
+index 00000000..faea2e71
+--- /dev/null
++++ b/core/romeclient/connect_time_test.go
+@@ -0,0 +1,329 @@
++package romeclient
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/ed25519"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/sha256"
++	"crypto/tls"
++	"crypto/x509"
++	"encoding/base64"
++	"fmt"
++	"io"
++	"math/big"
++	"net"
++	"net/netip"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/yujielab/cuven-vpn/core/cuventransport"
++	"github.com/yujielab/cuven-vpn/core/rome"
++)
++
++// Connect time, in process (R18): the product client's Session against a real relay (cuventransport), through a UDP
++// forwarder that holds every packet for a fixed one-way delay. It measures Start to the first destination byte of
++// a flow opened as soon as Start returns, which is what the engine does (it opens the tunnel when Start returns and
++// the device's first SYN becomes OpenTCP), in round trips of the emulated path. The destination is on loopback, so
++// the relay's own dial adds nothing.
++
++// delayLink forwards UDP between clients and the relay, holding each packet for delay in each direction, in order.
++type delayLink struct {
++	front *net.UDPConn
++	relay *net.UDPAddr
++	delay time.Duration
++
++	mu    sync.Mutex
++	backs map[netip.AddrPort]*net.UDPConn
++	// up and down count the packets of each direction.
++	up, down atomic.Int64
++}
++
++type delayed struct {
++	at   time.Time
++	b    []byte
++	send func([]byte)
++}
++
++func newDelayLink(t *testing.T, relay *net.UDPAddr, delay time.Duration) *delayLink {
++	t.Helper()
++	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	l := &delayLink{front: front, relay: relay, delay: delay, backs: map[netip.AddrPort]*net.UDPConn{}}
++	upQ := make(chan delayed, 4096)
++	go l.release(upQ)
++	t.Cleanup(func() {
++		_ = front.Close()
++		l.mu.Lock()
++		for _, b := range l.backs {
++			_ = b.Close()
++		}
++		l.mu.Unlock()
++	})
++	go func() {
++		defer close(upQ)
++		buf := make([]byte, 65536)
++		for {
++			n, from, err := front.ReadFromUDPAddrPort(buf)
++			if err != nil {
++				return
++			}
++			back := l.back(from)
++			if back == nil {
++				return
++			}
++			l.up.Add(1)
++			upQ <- delayed{time.Now().Add(delay), append([]byte(nil), buf[:n]...), func(b []byte) { _, _ = back.Write(b) }}
++		}
++	}()
++	return l
++}
++
++func (l *delayLink) release(q <-chan delayed) {
++	for d := range q {
++		time.Sleep(time.Until(d.at))
++		d.send(d.b)
++	}
++}
++
++// back returns the socket that stands for one client towards the relay.
++func (l *delayLink) back(client netip.AddrPort) *net.UDPConn {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if b := l.backs[client]; b != nil {
++		return b
++	}
++	b, err := net.DialUDP("udp4", nil, l.relay)
++	if err != nil {
++		return nil
++	}
++	l.backs[client] = b
++	downQ := make(chan delayed, 4096)
++	go l.release(downQ)
++	go func() {
++		defer close(downQ)
++		buf := make([]byte, 65536)
++		for {
++			n, err := b.Read(buf)
++			if err != nil {
++				return
++			}
++			l.down.Add(1)
++			downQ <- delayed{time.Now().Add(l.delay), append([]byte(nil), buf[:n]...),
++				func(p []byte) { _, _ = l.front.WriteToUDPAddrPort(p, client) }}
++		}
++	}()
++	return b
++}
++
++// connectLab is a relay with one Rome user behind a delayLink, and a destination.
++type connectLab struct {
++	link  rome.Link
++	dest  string
++	delay time.Duration
++	conns atomic.Int64 // connections the destination accepted
++}
++
++func startConnectLab(t *testing.T, oneWay time.Duration) *connectLab {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	now := time.Now()
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"relay.test"},
++		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
++		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	serverTLS := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
++
++	lab := &connectLab{delay: oneWay}
++	l := rome.Link{Name: "lab", SNI: "relay.test", Carriers: rome.CarrierQUIC, Hosts: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
++	sum := sha256.Sum256(der)
++	l.Pin = sum[:]
++	if _, err := rand.Read(l.KeyID[:]); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := rand.Read(l.Seed[:]); err != nil {
++		t.Fatal(err)
++	}
++	users := filepath.Join(t.TempDir(), "rome-users")
++	line := base64.RawURLEncoding.EncodeToString(l.KeyID[:]) + " " +
++		base64.RawURLEncoding.EncodeToString(l.PrivateKey().Public().(ed25519.PublicKey)) + " \n"
++	if err := os.WriteFile(users, []byte(line), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	server, err := cuventransport.NewRomeServer(cuventransport.RomeOptions{UsersFile: users, AllowPrivate: true,
++		EarlyData: true, ResumeGrace: 30 * time.Second})
++	if err != nil {
++		t.Fatal(err)
++	}
++	listen := func() *net.UDPConn {
++		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() { _ = c.Close() })
++		return c
++	}
++	udp, upstream := listen(), listen()
++	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	served := make(chan error, 1)
++	go func() {
++		served <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, serverTLS, serverTLS,
++			cuventransport.RelayConfig{Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort()},
++			cuventransport.HTTPS3Options{Rome: server})
++	}()
++	t.Cleanup(func() {
++		cancel()
++		select {
++		case <-served:
++		case <-time.After(5 * time.Second):
++			t.Error("the relay did not stop")
++		}
++	})
++	path := newDelayLink(t, udp.LocalAddr().(*net.UDPAddr), oneWay)
++	l.Port = uint16(path.front.LocalAddr().(*net.UDPAddr).Port)
++	lab.link = l
++
++	// The destination answers one byte to the lab's probe ("GET 1\n") and to a complete TLS ClientHello record.
++	ln, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = ln.Close() })
++	lab.dest = ln.Addr().String()
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			lab.conns.Add(1)
++			go func() {
++				defer c.Close()
++				var got []byte
++				buf := make([]byte, 4096)
++				for {
++					n, err := c.Read(buf)
++					got = append(got, buf[:n]...)
++					if strings.HasPrefix(string(got), "GET 1\n") || (rome.ClientHelloLen(got) > 0 && len(got) >= rome.ClientHelloLen(got)) {
++						_, _ = c.Write([]byte("1"))
++						_, _ = io.Copy(io.Discard, c)
++						return
++					}
++					if err != nil {
++						return
++					}
++				}
++			}()
++		}
++	}()
++	return lab
++}
++
++// connect starts a session and returns how long Start plus a flow's first destination byte took. The session stays
++// open long enough for its tickets and the TLS session ticket to arrive, then closes.
++func (lab *connectLab) connect(t *testing.T, store TicketStore, allowEarly bool, payload []byte) (time.Duration, Stats) {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++	defer cancel()
++	s := New(Config{Link: lab.link, Tickets: store, AllowEarly: allowEarly, Order: []CarrierKind{CarrierQ}})
++	defer s.Close()
++	start := time.Now()
++	if err := s.Start(ctx); err != nil {
++		t.Fatalf("start: %v", err)
++	}
++	conn, err := s.OpenTCP(ctx, lab.dest)
++	if err != nil {
++		t.Fatalf("open: %v", err)
++	}
++	wrote := make(chan error, 1)
++	go func() { _, err := conn.Write(payload); wrote <- err }() // the tunnel's copy of the device's first bytes
++	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
++		t.Fatalf("first byte: %v (session: %v)", err, s.Err())
++	}
++	elapsed := time.Since(start)
++	if err := <-wrote; err != nil {
++		t.Fatalf("write: %v", err)
++	}
++	time.Sleep(4*lab.delay + 100*time.Millisecond)
++	return elapsed, s.Stats()
++}
++
++// TestConnectTimeRoundTrips shows what each switch saves, in round trips of an emulated 100 ms path: a cold start, a
++// start with a ticket but no 0-RTT, and a start in 0-RTT, with the lab's plaintext probe and with a TLS ClientHello
++// as the flow's first bytes.
++func TestConnectTimeRoundTrips(t *testing.T) {
++	if testing.Short() {
++		t.Skip("timing over an emulated path")
++	}
++	const oneWay = 50 * time.Millisecond
++	rtt := float64(2 * oneWay)
++	lab := startConnectLab(t, oneWay)
++	probe, hello := []byte("GET 1\n"), fakeHello()
++	type cell struct {
++		state   string
++		payload string
++	}
++	measure := func(switches string, c cell) float64 {
++		store := NewTicketStore(lab.link)
++		payload := probe
++		if c.payload == "hello" {
++			payload = hello
++		}
++		if c.state != "cold" {
++			withExp(t, "")
++			lab.connect(t, store, true, probe) // the earlier session that leaves the tickets
++		}
++		withExp(t, switches)
++		elapsed, stats := lab.connect(t, store, c.state == "0rtt", payload)
++		if early := c.state == "0rtt"; stats.Early != early {
++			t.Fatalf("[%s] %s: 0-RTT accepted %v, want %v", switches, c.state, stats.Early, early)
++		}
++		return float64(elapsed) / rtt
++	}
++	cells := []cell{{"cold", "probe"}, {"ticket", "probe"}, {"0rtt", "probe"}, {"0rtt", "hello"}}
++	rows := []string{"", "pipeline", "pipeline,early-flows", "pipeline,early-flows=any", "pipeline,early-flows=any,early-gate"}
++	got := map[string]map[cell]float64{}
++	for _, switches := range rows {
++		got[switches] = map[cell]float64{}
++		line := fmt.Sprintf("%-38q", switches)
++		for _, c := range cells {
++			n := measure(switches, c)
++			got[switches][c] = n
++			line += fmt.Sprintf("  %s/%s %.2f RTT (%3.0f ms)", c.state, c.payload, n, n*rtt/float64(time.Millisecond))
++		}
++		t.Log(line)
++	}
++	// Round trips expected (each ±0.45: scheduling and the handshake's own computation on a loaded machine).
++	want := map[string][4]float64{
++		"":                                    {3, 3, 2, 2},
++		"pipeline":                            {2, 2, 2, 2},
++		"pipeline,early-flows":                {2, 2, 2, 1},
++		"pipeline,early-flows=any":            {2, 2, 1, 1},
++		"pipeline,early-flows=any,early-gate": {2, 2, 2, 1},
++	}
++	for _, switches := range rows {
++		for i, c := range cells {
++			if n, w := got[switches][c], want[switches][i]; n < w-0.1 || n > w+0.45 {
++				t.Errorf("[%s] %s with a %s: %.2f round trips, want %v", switches, c.state, c.payload, n, w)
++			}
++		}
++	}
++}
+diff --git a/core/romeclient/flow.go b/core/romeclient/flow.go
+index cbe85028..4c933570 100644
+--- a/core/romeclient/flow.go
++++ b/core/romeclient/flow.go
+@@ -7,7 +7,6 @@ import (
+ 	"io"
+ 	"net"
+ 	"net/http"
+-	"strconv"
+ 	"sync"
+ 	"time"
+ 
+@@ -47,6 +46,10 @@ type flow struct {
+ 	downEOF  bool
+ 	failed   error
+ 	finished bool
++	// R18 experiments (pipeline.go). hello: how many of the uplink's first bytes are a TLS ClientHello (0: none, or
++	// nothing sent yet). fresh: the stream of a restart, whose 200 makes the flow readable as its first stream's does.
++	hello int
++	fresh Stream
+ }
+ 
+ // OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6.1). The request goes out at once; with DialFirst
+@@ -61,18 +64,35 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
+ 	if id == 0 {
+ 		return nil, errFlowIDsSpent
+ 	}
+-	f := &flow{s: s, id: id, target: address, buf: newResumeBuffer(s)}
++	// att from the start: an install of a itself (it was offered, pipeline.go) must find the flow on it.
++	f := &flow{s: s, id: id, target: address, buf: newResumeBuffer(s), att: a}
+ 	f.cnd = sync.NewCond(&f.mu)
+ 	s.mu.Lock()
+ 	s.flows[f.id] = f
+ 	s.mu.Unlock()
+-	h := http.Header{rome.HeaderPad: {rome.RandomPad(16)}, rome.HeaderFlow: {strconv.FormatUint(f.id, 10)}}
++	h := f.header()
++	if a.wantNew && !a.isReady() {
++		// The server authorizes the connection on whichever request it handles first, and streams are handled side
++		// by side: a flow request that follows the session request closely (pipeline.go) says what that one says, or
++		// the server could resume the ticket's session where a new one was asked for.
++		h.Set(rome.HeaderResume, "?0")
++	}
+ 	str, err := a.c.Open(ctx, request(address, a.auth, h))
+ 	if err != nil {
+ 		s.removeFlow(f.id)
+ 		return nil, err
+ 	}
+ 	f.mu.Lock()
++	if f.failed != nil || f.resumeGen != 0 {
++		// A newer attachment was installed meanwhile: the flow was lost, or a restart or resume owns it now.
++		err := f.failed
++		f.mu.Unlock()
++		str.Reset()
++		if err != nil {
++			return nil, err
++		}
++		return f, nil
++	}
+ 	f.str, f.att, f.writable = str, a, true
+ 	f.mu.Unlock()
+ 	if s.cfg.DialFirst {
+@@ -94,6 +114,21 @@ func (f *flow) activateAsync(str Stream, a *attachment) {
+ // activate waits for a flow's response; a refusal fails the flow (the device's connection is reset).
+ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
+ 	rsp, err := str.Response(ctx)
++	if !a.waitReady(ctx) {
++		// The attachment was offered and then given up, not installed (pipeline.go): whatever was answered on it
++		// counts for nothing. The next attachment restarts the flow when that is safe; otherwise it is lost.
++		f.mu.Lock()
++		park := f.restartableLocked() && !f.s.cfg.DialFirst && ctx.Err() == nil
++		f.mu.Unlock()
++		if park {
++			return nil
++		}
++		if err == nil {
++			err = errDetached
++		}
++		f.lose(err)
++		return err
++	}
+ 	if err == nil && rsp.StatusCode != http.StatusOK {
+ 		// A refusal on a live connection: the device's connection is reset at once (no connLostGrace wait).
+ 		err = fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+@@ -114,7 +149,7 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
+ 	f.mu.Lock()
+ 	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
+ 	// a new one, so f.str == str alone would make the old stream readable again (review C).
+-	if f.str == str && f.resumeGen == 0 && f.failed == nil {
++	if f.str == str && (f.resumeGen == 0 || f.fresh == str) && f.failed == nil {
+ 		f.readable = true
+ 	}
+ 	f.mu.Unlock()
+@@ -126,8 +161,22 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
+ // resent from what the server reports. Without a resumed session, or once the flow is not resumable, it is reset.
+ func (f *flow) reattach(a *attachment, resumed bool) {
+ 	f.mu.Lock()
+-	if f.failed != nil || f.finished {
++	if f.failed != nil || f.finished || f.att == a {
++		f.mu.Unlock()
++		return // ended, or requested on a itself while it was offered (pipeline.go)
++	}
++	if f.att != nil && !f.att.isReady() {
++		// Requested on an offered attachment that was given up: the server never had the flow as this session's.
++		if !f.restartableLocked() {
++			f.mu.Unlock()
++			f.lose(errors.New("romeclient: flow sent on a refused connection"))
++			return
++		}
++		f.writable, f.readable = false, false
++		f.resumeGen++
++		gen := f.resumeGen
+ 		f.mu.Unlock()
++		go f.restart(a, gen)
+ 		return
+ 	}
+ 	if !resumed || !f.buf.Resumable() {
+@@ -247,12 +296,16 @@ func (f *flow) Write(b []byte) (int, error) {
+ 	}
+ 	start := f.buf.Sent(b)
+ 	f.sent = start + uint64(len(b))
++	if start == 0 {
++		f.hello = rome.ClientHelloLen(b)
++	}
+ 	f.mu.Unlock()
+ 	end := start + uint64(len(b))
+ 	for {
+ 		f.wmu.Lock()
+ 		f.mu.Lock()
+ 		str, ok, wrote, failed, a := f.str, f.writable, f.wrote, f.failed, f.att
++		limit := f.earlyLimitLocked()
+ 		f.mu.Unlock()
+ 		if failed != nil {
+ 			f.wmu.Unlock()
+@@ -271,6 +324,34 @@ func (f *flow) Write(b []byte) (int, error) {
+ 		if wrote > start {
+ 			skip = wrote - start
+ 		}
++		if a.holding() && end > limit {
++			// A 0-RTT flight (pipeline.go): only the bytes up to limit go before the attachment is installed.
++			var err error
++			if at := max(wrote, start); limit > at {
++				if _, err = str.Write(b[at-start : limit-start]); err == nil {
++					f.mu.Lock()
++					f.wrote = limit
++					f.mu.Unlock()
++				}
++			}
++			f.wmu.Unlock()
++			if err == nil && !a.waitReady(f.s.ctx) {
++				err = errDetached
++			}
++			if err == nil {
++				continue
++			}
++			// The attachment was given up or died: the next one restarts the flow, or it is lost.
++			f.mu.Lock()
++			park := f.restartableLocked()
++			f.mu.Unlock()
++			if !park {
++				f.lose(err)
++				return 0, err
++			}
++			f.waitStream(str, true)
++			continue
++		}
+ 		_, err := str.Write(b[skip:])
+ 		if err == nil {
+ 			f.mu.Lock()
+diff --git a/core/romeclient/pipeline.go b/core/romeclient/pipeline.go
+new file mode 100644
+index 00000000..0c73685b
+--- /dev/null
++++ b/core/romeclient/pipeline.go
+@@ -0,0 +1,254 @@
++package romeclient
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"strconv"
++	"time"
++
++	"github.com/yujielab/cuven-vpn/core/internal/crash"
++	"github.com/yujielab/cuven-vpn/core/rome"
++)
++
++// Connect time (R18 experiments, core/rome/exp; both off by default, neither applies in 高安全模式).
++//
++// Without them a start costs three round trips to the first destination byte: the handshake, the session request
++// and its 200, then the first flow. ROME-v1 §5.4 lets flow requests follow the session request at once, and §8.3
++// lets both ride in a 0-RTT flight.
++//
++// pipeline: once the handshake is done (server authenticated by pin or WebPKI, X25519MLKEM768 verified) and the
++// session request is written, the attachment is offered: Start returns, so the engine opens the tunnel, and OpenTCP
++// sends its CONNECT and the device's first bytes right behind the session request. Two round trips. What this
++// exposes when the session is then refused (a disabled user, a spent ticket, 429/503): the flow's destination
++// address and its first bytes were sent, under 1-RTT keys, to the authenticated server, which a moment later would
++// have got them anyway had it said 200. Nothing goes to a party that is not the link's server, and nothing is
++// replayable (1-RTT keys).
++//
++// early-flows: with a ticket and 0-RTT (Config.AllowEarly, the server's EARLY_DATA setting), the attachment is
++// offered as soon as the session request is written into the 0-RTT flight, and flow requests ride in that flight.
++// One round trip for a flow that starts with a TLS ClientHello. 0-RTT data can be replayed (rome/early.go), so an
++// early flow sends before the handshake only its CONNECT and, when the device's first bytes are one, a TLS
++// ClientHello (rome.ClientHelloLen); the rest of its uplink waits for the installed attachment. "early-flows=any"
++// sends any first bytes up to rome.MaxEarlyFlowData, as §8.3 allows: for lab measurement only, since it relies on
++// the relay's single-use tickets alone and a refused flight then fails such a flow instead of sending it again.
++//
++// In both, nothing a flow receives reaches the device before the attachment is installed (the session's 200 and,
++// after 0-RTT, the verified key exchange), and a flow on an attachment that is given up instead is asked for again
++// on the next one only when everything it had sent is a ClientHello or nothing; otherwise it is reset, as a lost
++// connection resets a flow that cannot be resumed.
++const (
++	expPipeline   = "pipeline"
++	expEarlyFlows = "early-flows"
++	// start-new: Start asks the server for a new session. Without it a session started with a ticket from an
++	// earlier process (the keychain's) resumes that process's session when the server still keeps it (it was not
++	// closed cleanly, within the resume grace), and this one's flow IDs, which start at 1 again, are then refused
++	// as reused (HTTP 400) until they pass the earlier session's.
++	expStartNew = "start-new"
++)
++
++type earlyMode int
++
++const (
++	earlyOff  earlyMode = iota
++	earlySafe           // the CONNECT, and a TLS ClientHello
++	earlyAny            // any first bytes up to rome.MaxEarlyFlowData (lab)
++)
++
++// offers reports whether an attachment whose session request was just written is offered to flows before its 200.
++func (s *Session) offers(sentEarly bool) bool {
++	if sentEarly {
++		return s.earlyFlows != earlyOff
++	}
++	return s.pipeline
++}
++
++// offer makes a the attachment new flows use until one is installed.
++func (s *Session) offer(a *attachment) {
++	s.mu.Lock()
++	if !s.ended {
++		s.pre = a
++	}
++	s.mu.Unlock()
++	s.cond.Broadcast()
++	s.offerOnce.Do(func() { close(s.offered) })
++}
++
++// withdraw gives up an offered attachment that was not installed: refused, unanswered or lost.
++func (s *Session) withdraw(a *attachment) {
++	s.mu.Lock()
++	if s.pre == a {
++		s.pre = nil
++	}
++	s.mu.Unlock()
++	a.refused.Store(true)
++	a.kill()
++}
++
++// startOffering is Start with the experiments on: it returns once the first session request is written (the
++// attachment is offered), or with the attach's error when that comes first. The attach then goes on by itself:
++// installed, the session runs as after Start; failed, the session ends with the error (Done, Err), as a refused
++// re-attach ends it.
++func (s *Session) startOffering(ctx context.Context) error {
++	actx, cancel := context.WithCancel(s.ctx)
++	stop := context.AfterFunc(ctx, cancel) // the caller's context bounds the attach while Start waits
++	done := make(chan error, 1)
++	crash.Go("romeclient.start", func() {
++		defer cancel()
++		a, err := s.attach(actx, s.startNew)
++		if err != nil {
++			if cerr := ctx.Err(); cerr != nil && s.ctx.Err() == nil && errors.Is(err, context.Canceled) {
++				err = cerr
++			}
++			s.end(err)
++			done <- err
++			return
++		}
++		if !s.install(a) {
++			done <- ErrSessionEnded
++			return
++		}
++		done <- nil
++		s.run(a)
++	})
++	select {
++	case err := <-done:
++		stop()
++		return err
++	case <-s.offered:
++		stop()
++		return nil
++	}
++}
++
++// udpOfferWait bounds how long a UDP payload waits for an offered attachment to be installed.
++const udpOfferWait = 3 * time.Second
++
++// awaitOffered waits while an attachment is offered and none is installed, until it is installed or given up: UDP
++// flows open on installed attachments only, and without the wait a payload sent in that round trip would be dropped.
++func (s *Session) awaitOffered() {
++	if !s.pipeline && s.earlyFlows == earlyOff {
++		return
++	}
++	s.mu.Lock()
++	p, installed := s.pre, s.att != nil
++	s.mu.Unlock()
++	if p == nil || installed {
++		return
++	}
++	ctx, cancel := context.WithTimeout(s.ctx, udpOfferWait)
++	defer cancel()
++	p.waitReady(ctx)
++}
++
++// isReady reports whether a is installed, or was never offered before it was.
++func (a *attachment) isReady() bool {
++	if a.ready == nil {
++		return true
++	}
++	select {
++	case <-a.ready:
++		return true
++	default:
++		return false
++	}
++}
++
++// waitReady waits until a is installed; false when it died first or ctx ended.
++func (a *attachment) waitReady(ctx context.Context) bool {
++	if a.isReady() {
++		return true
++	}
++	select {
++	case <-a.ready:
++		return true
++	case <-a.dead:
++	case <-a.c.Done():
++	case <-ctx.Done():
++	}
++	return a.isReady()
++}
++
++// holding reports whether flows on a may send only what is safe to send twice: its session request went in 0-RTT
++// and the handshake is not verified yet.
++func (a *attachment) holding() bool { return a.hold && !a.isReady() }
++
++// earlyLimit is the uplink offset a flow may send up to while its attachment is holding. f.mu is held.
++func (f *flow) earlyLimitLocked() uint64 {
++	if f.s.earlyFlows == earlyAny {
++		return rome.MaxEarlyFlowData
++	}
++	return uint64(f.hello)
++}
++
++// restartableLocked reports whether the flow may be asked for again from its first byte: everything it kept is still
++// there, and everything it wrote to its stream is a TLS ClientHello or nothing (rome/early.go), so the destination
++// loses nothing if the first request was served after all. f.mu is held.
++func (f *flow) restartableLocked() bool {
++	return f.wrote <= uint64(f.hello) && f.buf.Resumable()
++}
++
++// flowHeader is a new flow's request header.
++func (f *flow) header() http.Header {
++	return http.Header{rome.HeaderPad: {rome.RandomPad(16)}, rome.HeaderFlow: {strconv.FormatUint(f.id, 10)}}
++}
++
++// restart asks for the flow again on a, an installed attachment, after the offered attachment it was requested on
++// was given up: a new request under the same flow ID (the session is a new one, or never saw the ID; a server that
++// did refuses it and the flow is reset), then everything the device has sent so far.
++func (f *flow) restart(a *attachment, gen uint64) {
++	ctx, cancel := context.WithTimeout(f.s.ctx, 15*time.Second)
++	defer cancel()
++	str, err := a.c.Open(ctx, request(f.target, a.auth, f.header()))
++	if err != nil {
++		if !f.staleResume(a, gen) {
++			f.lose(err)
++		}
++		return
++	}
++	f.wmu.Lock()
++	resend, ok := f.buf.From(0)
++	f.mu.Lock()
++	if f.resumeGen != gen || a.isDead() || f.failed != nil || f.finished {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		return
++	}
++	if !ok {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		f.lose(errors.New("romeclient: the flow's first bytes are no longer kept"))
++		return
++	}
++	f.str, f.att, f.fresh = str, a, str
++	upEOF := f.upEOF
++	f.mu.Unlock()
++	if len(resend) > 0 {
++		if _, err := str.Write(resend); err != nil {
++			f.wmu.Unlock()
++			if !f.staleResume(a, gen) {
++				str.Reset()
++				f.lose(err)
++			}
++			return
++		}
++	}
++	f.mu.Lock()
++	if f.resumeGen != gen || f.failed != nil || f.str != str {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		return
++	}
++	f.wrote = uint64(len(resend))
++	f.writable = true
++	f.mu.Unlock()
++	if upEOF {
++		_ = str.CloseWrite()
++	}
++	f.wmu.Unlock()
++	f.cnd.Broadcast()
++	f.activateAsync(str, a)
++}
+diff --git a/core/romeclient/pipeline_test.go b/core/romeclient/pipeline_test.go
+new file mode 100644
+index 00000000..44aa69e1
+--- /dev/null
++++ b/core/romeclient/pipeline_test.go
+@@ -0,0 +1,506 @@
++package romeclient
++
++import (
++	"bytes"
++	"context"
++	"crypto/tls"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/yujielab/cuven-vpn/core/rome"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// withExp names the experiment switches for one test.
++func withExp(t *testing.T, csv string) {
++	t.Helper()
++	exp.Set(csv)
++	t.Cleanup(func() { exp.Set("") })
++}
++
++// tap reads a fake stream's uplink as the server would.
++type tap struct {
++	t   *testing.T
++	ch  chan []byte
++	buf []byte
++}
++
++func newTap(t *testing.T, s *fakeStream) *tap {
++	p := &tap{t: t, ch: make(chan []byte, 64)}
++	go func() {
++		defer close(p.ch)
++		for {
++			b := make([]byte, 4096)
++			n, err := s.upR.Read(b)
++			if n > 0 {
++				p.ch <- b[:n]
++			}
++			if err != nil {
++				return
++			}
++		}
++	}()
++	return p
++}
++
++// expect returns the next n uplink bytes.
++func (p *tap) expect(n int) []byte {
++	p.t.Helper()
++	deadline := time.After(5 * time.Second)
++	for len(p.buf) < n {
++		select {
++		case b, ok := <-p.ch:
++			if !ok {
++				p.t.Fatalf("the uplink ended after %d of %d bytes", len(p.buf), n)
++			}
++			p.buf = append(p.buf, b...)
++		case <-deadline:
++			p.t.Fatalf("the uplink has %d of %d bytes", len(p.buf), n)
++		}
++	}
++	out := p.buf[:n]
++	p.buf = p.buf[n:]
++	return out
++}
++
++// quiet fails when an uplink byte arrives within d.
++func (p *tap) quiet(d time.Duration) {
++	p.t.Helper()
++	if len(p.buf) > 0 {
++		p.t.Fatalf("%d uplink bytes that should have waited", len(p.buf))
++	}
++	select {
++	case b, ok := <-p.ch:
++		if ok {
++			p.t.Fatalf("%d uplink bytes that should have waited: %q", len(b), b)
++		}
++	case <-time.After(d):
++	}
++}
++
++// fakeHello is a TLS record holding a ClientHello of 60 bytes.
++func fakeHello() []byte {
++	b := append([]byte{0x16, 3, 1, 0, 64, 0x01, 0, 0, 60}, make([]byte, 60)...)
++	for i := 9; i < len(b); i++ {
++		b[i] = byte(i)
++	}
++	return b
++}
++
++func nextStream(t *testing.T, c *fakeCarrier) *fakeStream {
++	t.Helper()
++	select {
++	case s := <-c.opened:
++		return s
++	case <-time.After(5 * time.Second):
++		t.Fatal("no request")
++		return nil
++	}
++}
++
++func readErr(t *testing.T, conn net.Conn) error {
++	t.Helper()
++	got := make(chan error, 1)
++	go func() { _, err := conn.Read(make([]byte, 1)); got <- err }()
++	select {
++	case err := <-got:
++		return err
++	case <-time.After(5 * time.Second):
++		t.Fatal("the flow's Read did not return")
++		return nil
++	}
++}
++
++// Off by default, and never in 高安全模式: without the switches Start waits for the 200 as before.
++func TestPipelineSwitches(t *testing.T) {
++	link, _ := testLink(t)
++	if s := New(Config{Link: link, AllowEarly: true}); s.pipeline || s.earlyFlows != earlyOff {
++		t.Fatal("on without a switch")
++	}
++	withExp(t, "pipeline,early-flows")
++	if s := New(Config{Link: link, AllowEarly: true}); !s.pipeline || s.earlyFlows != earlySafe {
++		t.Fatal("off with the switches")
++	}
++	if s := New(Config{Link: link, AllowEarly: true, HighSecurity: true}); s.pipeline || s.earlyFlows != earlyOff {
++		t.Fatal("on in 高安全模式")
++	}
++	if s := New(Config{Link: link}); s.earlyFlows != earlyOff {
++		t.Fatal("early flows without AllowEarly")
++	}
++	exp.Set("early-flows=any")
++	if s := New(Config{Link: link, AllowEarly: true}); s.pipeline || s.earlyFlows != earlyAny {
++		t.Fatal("early-flows=any")
++	}
++}
++
++// pipeline: Start returns once the session request is written; a flow's request and first bytes follow it before the
++// session's 200, and nothing the flow receives reaches the device before that 200.
++func TestPipelineFlowFollowsSessionRequest(t *testing.T) {
++	withExp(t, "pipeline")
++	link, _ := testLink(t)
++	c := newFakeCarrier()
++	withFakeDial(t, c)
++	s := New(Config{Link: link})
++	defer s.Close()
++	if err := s.Start(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	ctrl := nextStream(t, c)
++	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
++	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:80")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str := nextStream(t, c)
++	if str.req.Header.Get("Authorization") != ctrl.req.Header.Get("Authorization") {
++		t.Fatal("the flow request carries another authorization value than the session request")
++	}
++	up := newTap(t, str)
++	go func() { _, _ = conn.Write([]byte("GET 1\n")) }()
++	if got := up.expect(6); string(got) != "GET 1\n" {
++		t.Fatalf("uplink %q", got)
++	}
++	answer(str, http.StatusOK)
++	go func() { _, _ = str.downW.Write([]byte("x")) }()
++	read := make(chan error, 1)
++	go func() { _, err := io.ReadFull(conn, make([]byte, 1)); read <- err }()
++	select {
++	case <-read:
++		t.Fatal("the flow was readable before the session's 200")
++	case <-time.After(100 * time.Millisecond):
++	}
++	answer(ctrl, http.StatusOK)
++	select {
++	case err := <-read:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the flow did not become readable after the session's 200")
++	}
++	if st := s.Stats(); st.Carrier != CarrierT || st.FlowsLost != 0 {
++		t.Fatalf("stats %+v", st)
++	}
++}
++
++// pipeline: a refused session ends the session and fails the flows that followed its request.
++func TestPipelineRefusedSessionFailsFlows(t *testing.T) {
++	withExp(t, "pipeline")
++	link, _ := testLink(t)
++	c := newFakeCarrier()
++	withFakeDial(t, c)
++	s := New(Config{Link: link})
++	defer s.Close()
++	if err := s.Start(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	ctrl := nextStream(t, c)
++	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str := nextStream(t, c)
++	up := newTap(t, str)
++	go func() { _, _ = conn.Write(fakeHello()) }()
++	up.expect(len(fakeHello()))
++	answer(str, http.StatusNotFound) // the website's answer, as the session request gets
++	answer(ctrl, http.StatusNotFound)
++	select {
++	case <-s.Done():
++	case <-time.After(5 * time.Second):
++		t.Fatal("the refused session did not end")
++	}
++	if !errors.Is(s.Err(), ErrRefused) {
++		t.Fatalf("session error %v", s.Err())
++	}
++	if err := readErr(t, conn); err == nil || err == io.EOF {
++		t.Fatalf("the flow of a refused session read %v", err)
++	}
++	select {
++	case <-c.Done():
++	case <-time.After(time.Second):
++		t.Fatal("the refused connection stayed open")
++	}
++}
++
++// pipeline: a spent ticket's connection is given up for a key login. The flow that had sent only a TLS ClientHello
++// is asked for again there with the same bytes; the flow that had sent anything else is reset, never sent twice.
++func TestPipelineSpentTicketRestartsOnlyHello(t *testing.T) {
++	withExp(t, "pipeline")
++	link, _ := testLink(t)
++	first, second := newFakeCarrier(), newFakeCarrier()
++	withFakeDial(t, first, second)
++	store := &recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("spent")}}
++	s := New(Config{Link: link, Tickets: store})
++	defer s.Close()
++	if err := s.Start(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	ctrl := nextStream(t, first)
++	tlsFlow, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str1 := nextStream(t, first)
++	plain, err := s.OpenTCP(context.Background(), "198.51.100.9:80")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str2 := nextStream(t, first)
++	up1, up2 := newTap(t, str1), newTap(t, str2)
++	go func() { _, _ = tlsFlow.Write(fakeHello()) }()
++	go func() { _, _ = plain.Write([]byte("POST /pay HTTP/1.1\r\n\r\n")) }()
++	up1.expect(len(fakeHello()))
++	up2.expect(10)
++	answer(ctrl, http.StatusNotFound)
++
++	ctrl2 := nextStream(t, second)
++	if a, _ := rome.ParseAuthorization(ctrl2.req.Header.Get("Authorization")); a.Type != rome.AuthKey {
++		t.Fatalf("retry login type %d, want the key", a.Type)
++	}
++	go func() { _, _ = io.Copy(io.Discard, ctrl2.upR) }()
++	answer(ctrl2, http.StatusOK)
++	again := nextStream(t, second)
++	if again.req.Host != "198.51.100.9:443" || again.req.Header.Get(rome.HeaderFlow) != str1.req.Header.Get(rome.HeaderFlow) {
++		t.Fatalf("restarted request %q %q", again.req.Host, again.req.Header.Get(rome.HeaderFlow))
++	}
++	if got := newTap(t, again).expect(len(fakeHello())); !bytes.Equal(got, fakeHello()) {
++		t.Fatal("the restarted flow did not send its ClientHello again")
++	}
++	answer(again, http.StatusOK)
++	go func() { _, _ = again.downW.Write([]byte("s")) }()
++	if _, err := io.ReadFull(tlsFlow, make([]byte, 1)); err != nil {
++		t.Fatalf("the restarted flow: %v", err)
++	}
++	if err := readErr(t, plain); err == nil || err == io.EOF {
++		t.Fatalf("the plaintext flow read %v", err)
++	}
++	select {
++	case extra := <-second.opened:
++		t.Fatalf("a second request on the new connection: %s", extra.req.Host)
++	case <-time.After(200 * time.Millisecond):
++	}
++	if st := s.Stats(); st.FlowsLost != 1 {
++		t.Fatalf("stats %+v", st)
++	}
++}
++
++// earlySession starts a session whose session request goes in 0-RTT on c.
++func earlySession(t *testing.T, c Carrier, more ...*fakeCarrier) *Session {
++	t.Helper()
++	link, _ := testLink(t)
++	saved := dialRace
++	first := true
++	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
++		if first {
++			first = false
++			return c, nil
++		}
++		if len(more) == 0 {
++			return nil, errors.New("no more carriers")
++		}
++		next := more[0]
++		more = more[1:]
++		return next, nil
++	}
++	t.Cleanup(func() { dialRace = saved })
++	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
++	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
++	t.Cleanup(func() { _ = s.Close() })
++	if err := s.Start(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	return s
++}
++
++// early-flows: in the 0-RTT flight a flow sends its CONNECT and a TLS ClientHello, nothing else. The bytes behind the
++// hello and a plaintext flow's bytes wait for the verified handshake and the session's 200.
++func TestEarlyFlowsSendOnlyHelloEarly(t *testing.T) {
++	withExp(t, "early-flows")
++	ec := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
++	s := earlySession(t, earlyQ{ec})
++	ctrl := nextStream(t, ec.fakeCarrier)
++	if a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization")); !a.Early() {
++		t.Fatal("the session request is not an early one")
++	}
++	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
++	tlsFlow, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str1 := nextStream(t, ec.fakeCarrier)
++	plain, err := s.OpenTCP(context.Background(), "198.51.100.9:80")
++	if err != nil {
++		t.Fatal(err)
++	}
++	str2 := nextStream(t, ec.fakeCarrier)
++	up1, up2 := newTap(t, str1), newTap(t, str2)
++	hello, innerEarly := fakeHello(), []byte{0x17, 3, 3, 0, 4, 9, 9, 9, 9}
++	wrote := make(chan error, 2)
++	go func() { _, err := tlsFlow.Write(hello[:30]); wrote <- err }()
++	if got := up1.expect(30); !bytes.Equal(got, hello[:30]) {
++		t.Fatal("the hello's first segment did not go early")
++	}
++	if err := <-wrote; err != nil {
++		t.Fatal(err)
++	}
++	go func() {
++		_, err := tlsFlow.Write(append(append([]byte(nil), hello[30:]...), innerEarly...))
++		wrote <- err
++	}()
++	if got := up1.expect(len(hello) - 30); !bytes.Equal(got, hello[30:]) {
++		t.Fatal("the rest of the hello did not go early")
++	}
++	go func() { _, _ = plain.Write([]byte("GET 1\n")) }()
++	up1.quiet(150 * time.Millisecond)
++	up2.quiet(50 * time.Millisecond)
++
++	close(ec.verified)
++	answer(ctrl, http.StatusOK)
++	if got := up1.expect(len(innerEarly)); !bytes.Equal(got, innerEarly) {
++		t.Fatalf("after the handshake: %x", got)
++	}
++	if err := <-wrote; err != nil {
++		t.Fatal(err)
++	}
++	if got := up2.expect(6); string(got) != "GET 1\n" {
++		t.Fatalf("after the handshake: %q", got)
++	}
++}
++
++// early-flows=any (lab): any first bytes go in the 0-RTT flight, up to rome.MaxEarlyFlowData.
++func TestEarlyFlowsAnySendsFirstBytes(t *testing.T) {
++	withExp(t, "early-flows=any")
++	ec := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
++	s := earlySession(t, earlyQ{ec})
++	ctrl := nextStream(t, ec.fakeCarrier)
++	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
++	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:80")
++	if err != nil {
++		t.Fatal(err)
++	}
++	up := newTap(t, nextStream(t, ec.fakeCarrier))
++	big := make([]byte, rome.MaxEarlyFlowData+100)
++	go func() { _, _ = conn.Write(big) }()
++	up.expect(rome.MaxEarlyFlowData)
++	up.quiet(100 * time.Millisecond)
++	close(ec.verified)
++	answer(ctrl, http.StatusOK)
++	up.expect(100)
++}
++
++// early-flows: a 0-RTT flight that is refused (a spent ticket: the flight may have been replayed) is followed by a
++// key login on a new connection. The flow that had sent only its ClientHello starts again there, with the bytes that
++// were held behind it; a flow that sent other bytes early (early-flows=any) is reset.
++func TestEarlyFlowsRefusedFlight(t *testing.T) {
++	for _, mode := range []string{"early-flows", "early-flows=any"} {
++		t.Run(mode, func(t *testing.T) {
++			withExp(t, mode)
++			ec := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
++			second := newFakeCarrier()
++			s := earlySession(t, earlyQ{ec}, second)
++			ctrl := nextStream(t, ec.fakeCarrier)
++			tlsFlow, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
++			if err != nil {
++				t.Fatal(err)
++			}
++			up1 := newTap(t, nextStream(t, ec.fakeCarrier))
++			plain, err := s.OpenTCP(context.Background(), "198.51.100.9:80")
++			if err != nil {
++				t.Fatal(err)
++			}
++			up2 := newTap(t, nextStream(t, ec.fakeCarrier))
++			hello := fakeHello()
++			go func() { _, _ = tlsFlow.Write(hello) }()
++			go func() { _, _ = plain.Write([]byte("GET 1\n")) }()
++			up1.expect(len(hello))
++			if mode == "early-flows" {
++				up2.quiet(100 * time.Millisecond)
++			} else {
++				up2.expect(6)
++			}
++			close(ec.verified)
++			answer(ctrl, http.StatusNotFound)
++
++			ctrl2 := nextStream(t, second)
++			go func() { _, _ = io.Copy(io.Discard, ctrl2.upR) }()
++			answer(ctrl2, http.StatusOK)
++			want := map[string][]byte{"198.51.100.9:443": hello}
++			if mode == "early-flows" {
++				want["198.51.100.9:80"] = []byte("GET 1\n") // never left the device before: sent once, now
++			}
++			for range want {
++				str := nextStream(t, second)
++				b, ok := want[str.req.Host]
++				if !ok {
++					t.Fatalf("unexpected request to %s on the new connection", str.req.Host)
++				}
++				if got := newTap(t, str).expect(len(b)); !bytes.Equal(got, b) {
++					t.Fatalf("%s restarted with %q", str.req.Host, got)
++				}
++				delete(want, str.req.Host)
++			}
++			if mode != "early-flows" {
++				if err := readErr(t, plain); err == nil || err == io.EOF {
++					t.Fatalf("the flow whose plaintext went early read %v", err)
++				}
++				select {
++				case extra := <-second.opened:
++					t.Fatalf("plaintext that went early was requested again: %s", extra.req.Host)
++				case <-time.After(200 * time.Millisecond):
++				}
++			}
++		})
++	}
++}
++
++// pipeline: the tunnel is open before the session's 200, so the device's first UDP payload (a DNS query) can come
++// in that round trip. It is not dropped as detached: it waits for the installed attachment and goes then.
++func TestPipelineUDPWaitsForInstall(t *testing.T) {
++	withExp(t, "pipeline")
++	link, _ := testLink(t)
++	c := newFakeCarrier()
++	withFakeDial(t, c)
++	s := New(Config{Link: link})
++	defer s.Close()
++	if err := s.Start(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	ctrl := nextStream(t, c)
++	opens := make(chan struct{}, 4)
++	go func() {
++		r := rome.NewCapsuleReader(ctrl.upR)
++		for {
++			typ, _, err := r.Next()
++			if err != nil {
++				return
++			}
++			if typ == rome.CapsuleUDPOpen {
++				opens <- struct{}{}
++			}
++		}
++	}()
++	u, err := s.OpenUDP()
++	if err != nil {
++		t.Fatal(err)
++	}
++	sent := make(chan error, 1)
++	go func() { sent <- u.Send([]byte("query"), "192.0.2.53:53") }()
++	select {
++	case <-opens:
++		t.Fatal("a UDP flow opened before the session's 200")
++	case <-sent:
++		t.Fatal("the payload did not wait for the session's 200 (dropped)")
++	case <-time.After(100 * time.Millisecond):
++	}
++	answer(ctrl, http.StatusOK)
++	select {
++	case <-opens:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the UDP flow never opened")
++	}
++}
+diff --git a/core/romeclient/session.go b/core/romeclient/session.go
+index 9ec959d0..a073de29 100644
+--- a/core/romeclient/session.go
++++ b/core/romeclient/session.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/quic-go/quic-go"
+ 	"github.com/yujielab/cuven-vpn/core/internal/crash"
+ 	"github.com/yujielab/cuven-vpn/core/rome"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
+ 	"github.com/yujielab/cuven-vpn/core/tunnel"
+ )
+ 
+@@ -60,6 +61,14 @@ type Session struct {
+ 	windowLimit atomic.Uint64
+ 	// settingsSeen is set once the server's SETTINGS arrived: until then no stream window grows.
+ 	settingsSeen atomic.Bool
++
++	// R18 experiments (pipeline.go), read once in New; all off without their switches.
++	pipeline   bool        // flows follow a session request that is sent, not yet answered (1-RTT keys)
++	earlyFlows earlyMode   // flows follow the session request in a 0-RTT flight
++	pre        *attachment // mu: the attachment offered before its session request was answered
++	offered    chan struct{}
++	offerOnce  sync.Once
++	startNew   bool // Start asks for a new session (rome-resume: ?0) instead of resuming the ticket's
+ }
+ 
+ // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
+@@ -87,6 +96,17 @@ func New(cfg Config) *Session {
+ 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
+ 	}
+ 	s.udp = newUDPMux(s)
++	s.offered = make(chan struct{})
++	s.startNew = exp.On(expStartNew)
++	if !cfg.HighSecurity { // 高安全模式: nothing before the session's 200, with or without the switches
++		s.pipeline = exp.On(expPipeline)
++		if v, on := exp.Value(expEarlyFlows); on && cfg.AllowEarly {
++			s.earlyFlows = earlySafe
++			if v == "any" {
++				s.earlyFlows = earlyAny
++			}
++		}
++	}
+ 	return s
+ }
+ 
+@@ -101,7 +121,10 @@ var (
+ // Start dials, sends the session request and waits for its 200 (spec §5). Flows opened meanwhile wait for the
+ // attachment; with pipelining (R2) they follow the session request at once.
+ func (s *Session) Start(ctx context.Context) error {
+-	a, err := s.attach(ctx, false)
++	if s.pipeline || s.earlyFlows != earlyOff {
++		return s.startOffering(ctx)
++	}
++	a, err := s.attach(ctx, s.startNew)
+ 	if err != nil {
+ 		s.end(err)
+ 		return err
+@@ -139,9 +162,15 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
+ var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
+ 
+ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
+-	onlyT bool) (*attachment, error) {
++	onlyT bool) (att *attachment, err error) {
+ 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+ 	defer cancel()
++	var offer *attachment
++	defer func() {
++		if err != nil && offer != nil {
++			s.withdraw(offer) // flows that followed the request restart on the next attachment, or fail (pipeline.go)
++		}
++	}()
+ 	cfg := &s.cfg
+ 	if onlyT {
+ 		t := s.cfg
+@@ -203,6 +232,13 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
+ 	a.ctrl = ctrl
+ 	crash.Go("romeclient.writeControl", a.writeControl)
+ 	a.pong.Store(s.cfg.Now().UnixNano())
++	if s.offers(sentEarly) {
++		// The session request is written: flows may follow it now (spec §5.4), in the 0-RTT flight too (§8.3) within
++		// what is safe to send twice (pipeline.go).
++		a.hold, a.ready, a.wantNew = sentEarly, make(chan struct{}), wantNew
++		offer = a
++		s.offer(a)
++	}
+ 	rctx, rcancel := context.WithCancel(dctx)
+ 	defer rcancel()
+ 	var unheard atomic.Bool
+@@ -312,6 +348,9 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
+ func (s *Session) install(a *attachment) bool {
+ 	a.installed.Store(s.cfg.Now().UnixNano())
+ 	s.mu.Lock()
++	if s.pre == a {
++		s.pre = nil
++	}
+ 	if s.ended || s.ctx.Err() != nil {
+ 		s.mu.Unlock()
+ 		a.kill()
+@@ -344,6 +383,11 @@ func (s *Session) install(a *attachment) bool {
+ 		f.reattach(a, a.resumed)
+ 	}
+ 	s.udp.attach(a)
++	if a.ready != nil {
++		// The session's 200 and the verified handshake: flows requested on a while it was offered (pipeline.go) may
++		// be read and send anything, and UDP waiting for it goes.
++		close(a.ready)
++	}
+ 	return true
+ }
+ 
+@@ -360,6 +404,9 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
++		if after == 0 && s.att == nil && s.pre != nil {
++			return s.pre, nil // offered: its session request is on its way (pipeline.go)
++		}
+ 		s.cond.Wait()
+ 	}
+ 	if s.ctx.Err() != nil {
+@@ -831,6 +878,10 @@ func (s *Session) end(err error) {
+ 		s.ended = true // install refuses from here on, before the cancel below (fix-check G)
+ 		a := s.att
+ 		s.att = nil
++		if p := s.pre; p != nil {
++			s.pre = nil
++			defer p.kill() // an offered attachment (pipeline.go) ends with the session
++		}
+ 		flows := make([]flowHandle, 0, len(s.flows))
+ 		for _, f := range s.flows {
+ 			flows = append(flows, f)
+@@ -889,8 +940,16 @@ type attachment struct {
+ 	ctrlq      chan []byte  // control capsules for writeControl (post)
+ 	dead       chan struct{}
+ 	once       sync.Once
+-	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+-	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
++	// ready, of an attachment offered before its session request was answered (pipeline.go; nil otherwise), closes
++	// when it is installed: the request was answered 200 and the handshake is verified. Flow requests go on it
++	// meanwhile; with hold (its request went in 0-RTT) only with what is safe to send twice. refused: it was given
++	// up before it was installed.
++	ready     chan struct{}
++	hold      bool
++	wantNew   bool // its session request asked for a new session (rome-resume: ?0)
++	refused   atomic.Bool
++	pong      atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
++	installed atomic.Int64 // unix nanoseconds of the install; 0 before
+ }
+ 
+ // proven reports whether a proved its path: it lived healthyAfter.
+diff --git a/core/romeclient/start_new_test.go b/core/romeclient/start_new_test.go
+new file mode 100644
+index 00000000..45ed0cab
+--- /dev/null
++++ b/core/romeclient/start_new_test.go
+@@ -0,0 +1,67 @@
++package romeclient
++
++import (
++	"context"
++	"io"
++	"testing"
++	"time"
++)
++
++// A new process that starts with the keychain's tickets while the server still keeps the earlier process's session
++// (it died without a clean close, within the resume grace) resumes that session, and its flow IDs start at 1 again:
++// the server refuses them as reused. With start-new, Start asks for a new session and the first flow works.
++func TestStartNewAfterUncleanExit(t *testing.T) {
++	lab := startConnectLab(t, 5*time.Millisecond)
++	for _, switches := range []string{"", "start-new", "start-new,pipeline"} {
++		withExp(t, switches)
++		store := NewTicketStore(lab.link)
++		s1 := New(Config{Link: lab.link, Tickets: store, Order: []CarrierKind{CarrierQ}})
++		if err := s1.Start(context.Background()); err != nil {
++			t.Fatal(err)
++		}
++		probe := func(s *Session) error {
++			c, err := s.OpenTCP(context.Background(), lab.dest)
++			if err != nil {
++				return err
++			}
++			go func() { _, _ = c.Write([]byte("GET 1\n")) }()
++			_, err = io.ReadFull(c, make([]byte, 1))
++			return err
++		}
++		if err := probe(s1); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(200 * time.Millisecond) // the tickets arrive
++		state := store.Export()
++		// The process dies: the connection goes without the session stream's FIN.
++		s1.mu.Lock()
++		a := s1.att
++		s1.mu.Unlock()
++		s1.cancel()
++		a.kill()
++		_ = s1.Close()
++		time.Sleep(100 * time.Millisecond)
++
++		next := NewTicketStore(lab.link)
++		if err := next.Import(state); err != nil {
++			t.Fatal(err)
++		}
++		s2 := New(Config{Link: lab.link, Tickets: next, Order: []CarrierKind{CarrierQ}})
++		if err := s2.Start(context.Background()); err != nil {
++			t.Fatal(err)
++		}
++		err := probe(s2)
++		resumed := s2.Stats().Resumed
++		_ = s2.Close()
++		if switches == "" {
++			// The defect as it stands (the switch is off by default): this documents it, and fails once it is fixed.
++			if err == nil || resumed != 1 {
++				t.Fatalf("without start-new: first flow %v, resumed %d; the defect this switch works around is gone", err, resumed)
++			}
++			continue
++		}
++		if err != nil || resumed != 0 {
++			t.Fatalf("[%s] first flow of the new process: %v (resumed %d)", switches, err, resumed)
++		}
++	}
++}
+diff --git a/core/romeclient/udp.go b/core/romeclient/udp.go
+index f24d551f..af8b45bb 100644
+--- a/core/romeclient/udp.go
++++ b/core/romeclient/udp.go
+@@ -26,7 +26,11 @@ import (
+ // packet, and a socket keeps at most udpMaxFlowsPerSocket flows, closing the least recently used beyond.
+ 
+ func init() {
+-	newUDPMux = func(s *Session) udpMux { return newUDPFlows(s.cfg.Now) }
++	newUDPMux = func(s *Session) udpMux {
++		m := newUDPFlows(s.cfg.Now)
++		m.await = s.awaitOffered
++		return m
++	}
+ }
+ 
+ const (
+@@ -60,6 +64,9 @@ type udpFlows struct {
+ 	socks   map[*udpSocket]struct{}
+ 	held    map[string]udpHeld // refused authorities (session-wide)
+ 	pending []uint64           // flows closed while detached: ROME_UDP_CLOSE after a resume
++	// await, when set, waits while the session's first attachment is offered but not installed (pipeline.go): the
++	// tunnel is open then, and a payload sent now (the device's first DNS query) would be dropped as detached.
++	await func()
+ }
+ 
+ // udpHeld is a refused authority: no OPEN before until; hold is the last hold for error 4 (doubled next time).
+@@ -292,6 +299,9 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
+ 	}
+ 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
+ 	u.m.sent.Store(u.m.now().UnixNano())
++	if u.m.await != nil {
++		u.m.await()
++	}
+ 	u.sendMu.Lock()
+ 	defer u.sendMu.Unlock()
+ 	m := u.m

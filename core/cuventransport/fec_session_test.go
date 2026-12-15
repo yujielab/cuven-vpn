@@ -70,8 +70,10 @@ func (l *fecLink) NoteFEC(int)                       {}
 func (l *fecLink) Room() int                         { return MaxDatagramSize }
 func (l *fecLink) RTT() (srtt, minRTT time.Duration) { return 2 * l.delay, 2 * l.delay }
 func newFECPair(loss float64, delay time.Duration) (*FECSession, *FECSession, *fecLink, *fecLink) {
-	ab := &fecLink{r: rand.New(rand.NewPCG(1, 2)), loss: loss, delay: delay}
-	ba := &fecLink{r: rand.New(rand.NewPCG(3, 4)), loss: loss, delay: delay}
+	// got defaults to a no-op: a test that never reads one direction (TestFECOrderedLeavesSmallMessagesOut) still
+	// has its messages delivered by the link's goroutine, possibly after the test returned, and a nil got panicked.
+	ab := &fecLink{r: rand.New(rand.NewPCG(1, 2)), loss: loss, delay: delay, got: func([]byte) {}}
+	ba := &fecLink{r: rand.New(rand.NewPCG(3, 4)), loss: loss, delay: delay, got: func([]byte) {}}
 	a := NewFECSession(ab, nil, nil, false)
 	b := NewFECSession(ba, nil, nil, false)
 	ab.peer, ba.peer = b, a

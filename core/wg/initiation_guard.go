@@ -29,6 +29,9 @@ var initiationResend atomic.Bool
 
 func init() { initiationResend.Store(true) }
 
+// testDuplicateInitiation, set only by tests, sends every initiation twice back to back.
+var testDuplicateInitiation atomic.Bool
+
 // EnableInitiationResend turns the handshake initiation resend on (the default) or off.
 func EnableInitiationResend(on bool) { initiationResend.Store(on) }
 
@@ -77,6 +80,11 @@ type initiationGuard struct {
 // timer.
 func (m *carrierManager) sendInitiation(msg []byte, tag sendq.Tag) {
 	ac := m.current.Load()
+	if testDuplicateInitiation.Load() && ac != nil {
+		// A test's duplicate: the same bytes again at once, as flow-start duplication or a coalesced flight beside
+		// the bind's own send can produce.
+		defer m.sendDataOn(ac, append([]byte(nil), msg...), tag)
+	}
 	if !initiationResend.Load() {
 		m.sendDataOn(ac, msg, tag)
 		return
