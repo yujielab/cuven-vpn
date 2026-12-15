@@ -60,7 +60,10 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
 - No pipelining by default: a cold connect takes 3 RTT, and the spec says 2. `exp:pipeline` gives 2 (emulation).
 - Uploads use plain BBRv1.
 - After an outage the session stays on carrier T.
-- Packets may be dropped at the 64-slot `udpQueue`. This is suspected, not confirmed.
+- The client no longer drops a received UDP payload when its reader is 64 payloads behind: each UDP socket keeps a
+  backlog of up to 512 KiB (2 MiB per session) and drops the oldest beyond it (R20, unit-tested, not lab-measured).
+- Flows on carrier Q are scheduled interactive first on both ends (`sched`, core/rome/sched; R20, unit-tested, not
+  lab-measured).
 
 ## Archived work
 
