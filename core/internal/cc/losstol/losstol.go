@@ -257,10 +257,27 @@ var Default Config
 // BBR1 (BBRv1 with the loss compensation), or the own-core Controller with Default.OwnCore. Both are
 // AmbientLossSetters.
 func NewQUIC() congestion.Controller {
-	if Default.OwnCore {
-		return New(Default)
+	cfg := DefaultConfig()
+	if cfg.OwnCore {
+		return New(cfg)
 	}
-	return NewBBR1(Default)
+	return NewBBR1(cfg)
+}
+
+// lossBookOff is SetLossBook's switch.
+var lossBookOff atomic.Bool
+
+// SetLossBook turns the loss book on (the default) or off for the senders built from the Default configuration
+// from now on: Cuven Solomon's (NewQUIC, and solcc's, which starts from DefaultConfig). A sender that is already
+// built keeps what it was built with. Safe from any goroutine. Cuven Rome's senders have their own configuration
+// and switch (romecc, "cc-lossbook").
+func SetLossBook(on bool) { lossBookOff.Store(!on) }
+
+// DefaultConfig is Default with SetLossBook's switch applied.
+func DefaultConfig() Config {
+	cfg := Default
+	cfg.NoLossBook = cfg.NoLossBook || lossBookOff.Load()
+	return cfg
 }
 
 // SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as

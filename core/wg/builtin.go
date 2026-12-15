@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
@@ -39,6 +40,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"rc-unpadded":        &rcUnpadded,        // no envelope padding on a backlogged reliable stream (reliable.go)
 	"smart-rcg":          &smartRCG,          // 智能's gated reliable carriage, NEG rcg (gated.go)
 	"ordered-retransmit": &orderedRetransmit, // lost stream data resent lowest offset first (outage_recover.go, quic-go patch 48)
+	"lossbook":           &lossBookOn,        // the loss-tolerant senders' loss book (internal/cc/losstol lossbook.go)
 	"stall-yield":        &stallYield,        // a stall yields to a network change, bounded (carriers_yield.go)
 	"probe-heard":        &probeOnHeard,      // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
@@ -59,6 +61,7 @@ func init() {
 	off := os.Getenv(LabOffEnv)
 	applyBuiltins(off)
 	applyOrderedRetransmit() // the fork's process-wide switch follows the built-in
+	applyLossBook()          // and losstol's, before any controller is built
 	// CUVEN_R18_SOLCC, when set, still decides (the lab's arms); "solcc" in CUVEN_LAB_OFF leaves shipped BBRv1.
 	if os.Getenv("CUVEN_R18_SOLCC") == "" && !BuiltinOff("solcc") {
 		o := solcc.Parse(SolccBuiltin, "")
@@ -88,3 +91,11 @@ func BuiltinOff(name string) bool {
 	}
 	return false
 }
+
+// lossBookOn is the built-in "lossbook" (R21): the loss-tolerant senders this process builds for Cuven Solomon
+// refund spurious losses and do not learn an outage as random loss (losstol's lossbook.go). Unit-tested only, so
+// CUVEN_LAB_OFF=lossbook gives the learning before it back. The relay's half is -solomon-lossbook.
+var lossBookOn atomic.Bool
+
+// applyLossBook hands the built-in to losstol, which reads it when a controller is built.
+func applyLossBook() { losstol.SetLossBook(lossBookOn.Load()) }
