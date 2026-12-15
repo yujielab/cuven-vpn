@@ -258,8 +258,11 @@ func handoverBefore(e *mobile.Engine) error {
 		return nil
 	}
 	netpath.LabBindInterfaces(true)
-	if os.Getenv(HandoverOrderedEnv) == "1" {
-		wg.EnableOrderedRetransmit(true)
+	if on, set := handoverSwitch(os.Getenv(HandoverOrderedEnv)); set {
+		wg.EnableOrderedRetransmit(on)
+	}
+	if on, set := handoverSwitch(os.Getenv(HandoverStallYieldEnv)); set {
+		wg.EnableStallYield(on)
 	}
 	return handoverCommand(e, "net "+strings.ReplaceAll(spec, ",", " "))
 }
@@ -388,10 +391,27 @@ type HandoverClientStats struct {
 	PathMigrations, CarrierReconnects int64
 }
 
-// HandoverOrderedEnv turns on wg.EnableOrderedRetransmit for a handover row's client ("1"; quic-go patch 48, the
-// relay's side is its -ordered-retransmit flag). The archive's other two prototypes (warm standby, stall yield) are
-// not in this tree, so the cell has no switch for them.
+// HandoverOrderedEnv sets wg.EnableOrderedRetransmit for a handover row's client: "1" on, "0" off, unset the
+// built-in default (on since R21; quic-go patch 48). The relay's side is its -ordered-retransmit flag, also on by
+// default, so a row's "off" arm needs both: this at "0" (or CUVEN_LAB_OFF=ordered-retransmit) on the client and
+// -ordered-retransmit=false on the relay. Before R21 the switch could only turn it on, and once it was on by
+// default both arms measured "on".
 const HandoverOrderedEnv = "CUVEN_ORDERED_RETRANSMIT"
+
+// HandoverStallYieldEnv sets wg.EnableStallYield the same way ("1", "0", unset: the built-in default, on since
+// R21; client only, no relay side). The archive's warm standby is not in this tree and has no switch.
+const HandoverStallYieldEnv = "CUVEN_STALL_YIELD"
+
+// handoverSwitch reads a switch's environment value: "1" and "0" set it, anything else leaves the default.
+func handoverSwitch(v string) (on, set bool) {
+	switch v {
+	case "1":
+		return true, true
+	case "0":
+		return false, true
+	}
+	return false, false
+}
 
 // handoverExtra runs the control verbs beyond the path events: "stats <file>" writes HandoverClientStats.
 func handoverExtra(e *mobile.Engine, f []string) error {
