@@ -179,6 +179,10 @@ type Conn struct {
 	// Cuven: patch 37. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
 	// made before the handler was armed.
 	probeDemand, probeNoDemand atomic.Bool
+	// Cuven: patch 48. probeNow carries Conn.ProbeNow to the run loop.
+	probeNow atomic.Bool
+	// probeHeard is the reactive probe's switch (Config.ProbeOnHeard, SetProbeOnHeard), read by the handler.
+	probeHeard atomic.Bool
 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
 	// loop; ccSetAt is when it last installed a controller that spends the
 	// interval, ccInstalled whether any was installed (run loop only).
@@ -791,6 +795,9 @@ runLoop:
 		// Check for loss detection timeout.
 		// This could cause packets to be declared lost, and retransmissions to be enqueued.
 		now := monotime.Now()
+		if c.probeNow.Swap(false) { // Cuven: patch 48
+			c.sentPacketHandler.ProbeNow()
+		}
 		if timeout := c.sentPacketHandler.GetLossDetectionTimeout(); !timeout.IsZero() && !timeout.After(now) {
 			if err := c.sentPacketHandler.OnLossDetectionTimeout(now); err != nil {
 				c.setCloseError(&closeError{err: err})
@@ -3815,8 +3822,25 @@ type ccRequest struct {
 // from any goroutine. Without a ceiling it does nothing.
 func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
 
+// SetProbeOnHeard (Cuven: patch 48) arms or disarms the reactive probe on this connection, whatever
+// Config.ProbeOnHeard said (a server arms it once it knows whose connection this is). It may be called from any
+// goroutine.
+func (c *Conn) SetProbeOnHeard(on bool) { c.probeHeard.Store(on) }
+
+// ProbeNow (Cuven: patch 48, Config.ProbeOnHeard) asks for one application-data probe now: the application's word
+// that the local network changed and the path may be back. It does nothing unless the reactive probe is armed and
+// PTOs are running with data outstanding, and sends at most one probe per PTO. It may be called from any goroutine.
+func (c *Conn) ProbeNow() {
+	c.probeNow.Store(true)
+	c.scheduleSending()
+}
+
 // armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
 func (c *Conn) armProbeCeiling() {
+	if c.config.ProbeOnHeard { // Cuven: patch 48
+		c.probeHeard.Store(true)
+	}
+	c.sentPacketHandler.SetProbeOnHeard(&c.probeHeard)
 	if c.config.ProbeCeiling <= 0 {
 		c.sentPacketHandler.SetProbeSplit(c.config.ProbeSplit) // Cuven: patch 46
 		return

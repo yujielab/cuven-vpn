@@ -28,7 +28,7 @@ emulation, few runs). The single final run decides every cell.
 | CPU vs HY2 | lead (0.64–0.81×) | unchanged | cost cell in the final run |
 | Cold connect | behind (278 vs 231 ms) | 177 vs 225 ms (archive n=10), speculative first flight; the 5 s tails at 3 % loss fixed by -handshake-replay (5.26 s → 0.26 s) | connect, final row |
 | Warm connect (capped) | tie (82 vs 82 ms) | 81.7 vs 81.3 ms at the 1 RTT limit | secondary: reconnect |
-| Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms | reconnect, final row |
+| Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms; R20: the reactive probe is built in (patch 48: a probe at once on a packet heard or on the client's OS path event, the probe timer untouched), the ceiling stays off | reconnect, final row; a running-transfer outage cell is still missing |
 | Idle wake-ups | behind (486 vs 354/h) | keepers 216/h; hibernation ported (resume 3 ms) | final-idle.sh in the final run |
 | Relay IP blocked | behind (single endpoint) | 2.42 s (all) / 3.08 s (alt alone) vs urltest ≈97 s (in-process n=10, two loopback addresses; rival reused); 备用服务器地址 off by default, solomon-multiendpoint | final-ipblock.sh; owner: second addresses and the iOS "ha" path |
 | Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm; R20: the drain is bounded (drainmax=2), same queue alone, 0.67–0.80 of the link beside CUBIC on 1 BDP vs 0.37–0.41 (sim) | cc, final row |
