@@ -211,7 +211,9 @@ type carrierManager struct {
 	rescues atomic.Int64
 	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
 	pathDebounced atomic.Int64
-	fallbacks     atomic.Int64
+	// pathProbes counts the path events passed to the carrier as a probe request (outage_recover.go probePathEvent).
+	pathProbes atomic.Int64
+	fallbacks  atomic.Int64
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
@@ -1071,6 +1073,7 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	if !m.reachable(h) {
 		return false
 	}
+	m.probePathEvent() // outage_recover.go: the OS says a network is available
 	if known && old.SameInterface(h) {
 		if old.Network != h.Network {
 			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,

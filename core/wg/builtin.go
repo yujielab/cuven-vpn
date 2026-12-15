@@ -32,6 +32,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"term-watch":      &termWatch,
 	"gap-hold":        &gapHoldOn, // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
+	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 48)
 }
 
 // SolccBuiltin is the carrier controllers' built-in setting (docs/research/SOLOMON-CC.md, cclab n=3: bloated RPM
