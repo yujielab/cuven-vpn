@@ -62,7 +62,12 @@ var builtin = map[string]string{
 	// udpfec's sparse real-time repair (R21; cuventransport/fec_sparse.go, both ends): on a lossy path every
 	// source of a slow flow (at most 600 packets a second) is followed by one repair, at most 4 Mbit/s of them.
 	// Synthetic-clock unit tests only; no lab row.
-	"udpfec-sparse":   "",
+	"udpfec-sparse": "",
+	// Tail repair (R21, both ends; cuventransport/rome_tailrepair.go, quic-go patch 40): on a path where the
+	// loss-tolerant sender has learned random loss, a flight's last packet is sent once more, within a budget of
+	// min(2 × the learned loss, 20 %) of the bytes; nothing on a clean path or under a policer hold. Unit tests
+	// only; no lab row.
+	"tail-repair":     "",
 	"coalesce":        "",
 	"coalesce-relay":  "",
 	"ack-every":       "256",

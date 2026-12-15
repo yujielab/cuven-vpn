@@ -190,7 +190,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 36 | BBRv1 with options (`congestion.BBRv1With(BBROptions)`: patch 29's PROBE_RTT gain, `MinRTTConfirm`, the loss-tolerant options; Cuven Rome's romecc, `-rome-quic-cc losstol`) | rome (cc) | landed |
 | 37 | a ceiling on application-data PTO probe spacing (`Config.ProbeCeiling`, `ProbeCeilingWindow`, `Conn.SetProbeDemand`; Cuven Rome's recover-keep) | rome (recovery) | landed |
 | 38 | a delayed copy of a stream's first bytes (`SendStream.SetRepeat`, `SetRepeatCopies`: again after a spacing, n times, skipped when acknowledged or the connection is busy; Cuven Solomon's TCP-TERM flow-start copy under `dup`) | solomon (connect) | landed |
-| 39–40 | — | — | free |
+| 39 | — | — | free |
+| 40 | tail duplication (`Conn.SetTailDuplication`: when the send loop runs out of data, outstanding stream data is sent once more within a token budget; a copied pair one of whose packets is lost while the other is acknowledged is no loss event for an installed controller and queues nothing again; Cuven Rome's `tail-repair`) | rome (loss) | landed |
 | 41 | a 1500-byte path MTU (`Config.MaxPacketSize` up to 1472, `SetMaxReceivePacketSize`, ceiling-first `Config.FastPMTUD`; Cuven Rome's pmtu1500) | rome (goodput) | landed |
 | 42 | — | — | free |
 | 43 | `SendStream.WriteDeferred`: a few bytes queued for the next write's first STREAM frame, without waking the sender (Cuven Rome's coalesce) | rome (recovery) | landed |

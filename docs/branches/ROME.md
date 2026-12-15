@@ -64,6 +64,8 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
   backlog of up to 512 KiB (2 MiB per session) and drops the oldest beyond it (R20, unit-tested, not lab-measured).
 - On a lossy path a slow real-time UDP flow gets a repair behind every packet (`udpfec-sparse`, R21; synthetic-clock
   unit tests only).
+- On a lossy path a flight's last packet is sent once more (`tail-repair`, R21, quic-go patch 40): the budget is
+  min(2 × the sender's learned loss, 20 %), 0 on a clean path and around a policer hold (unit tests only).
 - A cold start that carrier T won goes back to Q once QUIC is shown to work (`cold-return-q`, R21; fake-dialer unit
   tests only).
 - Quiet timers are an experiment, off (`quiet`, `quiet-relay`; R21): with them an idle session's supervise loop, uplink

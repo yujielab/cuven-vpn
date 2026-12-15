@@ -36,6 +36,31 @@ var (
 type floorPub struct {
 	floor, rounds, learned atomic.Uint64
 	holdEnd                atomic.Int64 // Unix nanoseconds; 0: never held
+	notify                 atomic.Pointer[func(FloorSample)]
+}
+
+// FloorNotifier is a sender that calls fn with its FloorSample at the end of each of its rounds, on the
+// connection's run loop (fn must not block or call back into the connection's congestion control); nil stops it.
+// It costs no timer: a sender with no traffic has no rounds. Rome's tail repair sets its rate from it.
+type FloorNotifier interface{ NotifyFloor(fn func(FloorSample)) }
+
+var (
+	_ FloorNotifier = (*BBR1)(nil)
+	_ FloorNotifier = (*Controller)(nil)
+)
+
+// NotifyFloor implements FloorNotifier.
+func (b *BBR1) NotifyFloor(fn func(FloorSample)) { b.pub.setNotify(fn) }
+
+// NotifyFloor implements FloorNotifier.
+func (c *Controller) NotifyFloor(fn func(FloorSample)) { c.pub.setNotify(fn) }
+
+func (p *floorPub) setNotify(fn func(FloorSample)) {
+	if fn == nil {
+		p.notify.Store(nil)
+		return
+	}
+	p.notify.Store(&fn)
 }
 
 func (p *floorPub) publish(floor float64, learned bool, holdEnd time.Time) {
@@ -47,6 +72,9 @@ func (p *floorPub) publish(floor float64, learned bool, holdEnd time.Time) {
 		p.holdEnd.Store(holdEnd.UnixNano())
 	}
 	p.rounds.Add(1)
+	if fn := p.notify.Load(); fn != nil {
+		(*fn)(p.sample())
+	}
 }
 
 func (p *floorPub) sample() FloorSample {
