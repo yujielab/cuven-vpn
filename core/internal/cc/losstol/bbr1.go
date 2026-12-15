@@ -58,6 +58,8 @@ type BBR1 struct {
 
 	// book refunds spurious losses and keeps outages out of the floor (lossbook.go).
 	book lossBook
+	// pub is the raw floor for readers off the run loop (floorsource.go).
+	pub floorPub
 
 	pace pacer
 }
@@ -352,6 +354,7 @@ func (b *BBR1) endRound(now time.Time) {
 	b.book.touched(b.floor)
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
+	b.pub.publish(b.floor, learn, b.holdEnd)
 }
 
 // checkProbe judges the loss probe's n packets against the floor. Without Config.ProbeTest the floor drops to the
