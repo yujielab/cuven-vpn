@@ -72,6 +72,9 @@ type Config struct {
 	streamWindow func() (limit uint64, known bool)
 	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
 	demand func() bool
+	// quicProven is called when a carrier Q connection completed its handshake on this network after carrier T won
+	// the race (race.go, settleQUIC); New sets it (recover.go: recover-return-q).
+	quicProven func()
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
