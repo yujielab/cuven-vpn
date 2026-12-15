@@ -56,6 +56,9 @@ type Session struct {
 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
 	qSeen       atomic.Bool   // carrier Q carried the session on this network (recover-return-q, recover.go)
+	qTried      atomic.Bool   // an early carrier Q went unheard and T took over: QUIC is untried here, not blocked
+	qProofMu    sync.Mutex
+	qProof      chan struct{} // closed once QUIC is shown to work on this network while T carries the session
 	returned    *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
@@ -94,6 +97,8 @@ func New(cfg Config) *Session {
 		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.cfg.demand = s.demand // recover.go
+	s.qProof = make(chan struct{})
+	s.cfg.quicProven = s.proveQUIC
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -163,6 +168,7 @@ func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (
 		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
 		if slices.Contains(carrierOrder(&s.cfg), CarrierT) {
 			only = CarrierT
+			s.qTried.Store(true) // silence on a 0-RTT flight is a lost flight as often as a block: returnToQ tries
 		}
 		ticket, _, _ = s.tickets.Take()
 		a, err = s.attachWith(ctx, ticket, nil, wantNew, only, gate)
@@ -481,7 +487,7 @@ func (s *Session) run(a *attachment) {
 			returned.kill() // a path change or a GOAWAY: attach as usual
 		}
 		if reason == ReconnectPathChange {
-			s.qSeen.Store(false) // a new network has not shown that QUIC works
+			s.forgetQUIC() // a new network has not shown that QUIC works
 		}
 		detached := false
 		if reason == ReconnectDeadPath && s.keeps(a) {

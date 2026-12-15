@@ -47,11 +47,18 @@ var builtin = map[string]string{
 	"recover-retry":    "",
 	"recover-redial":   "",
 	"recover-return-q": "",
+	// A cold start that carrier T won goes back to Q too once QUIC is shown to work, and the race's head start
+	// covers one lost Initial (romeclient, R21). Unit tests with fake dialers only; no lab row.
+	"cold-return-q": "",
 	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
 	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
-	"ackdec":          "",
-	"ackdec-loss":     "",
-	"udpfec":          "",
+	"ackdec":      "",
+	"ackdec-loss": "",
+	"udpfec":      "",
+	// udpfec's sparse real-time repair (R21; cuventransport/fec_sparse.go, both ends): on a lossy path every
+	// source of a slow flow (at most 600 packets a second) is followed by one repair, at most 4 Mbit/s of them.
+	// Synthetic-clock unit tests only; no lab row.
+	"udpfec-sparse":   "",
 	"coalesce":        "",
 	"coalesce-relay":  "",
 	"ack-every":       "256",

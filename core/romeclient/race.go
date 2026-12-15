@@ -11,6 +11,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // The dial race (A1, ROME-CLIENT §6):
@@ -100,11 +101,23 @@ func carrierOrder(cfg *Config) []CarrierKind {
 	return kinds
 }
 
+// quicInitialPTO is quic-go's first probe timeout: an Initial that is lost is sent again this long after the first
+// (an initial RTT of 100 ms: 100 + 4 × 50).
+const quicInitialPTO = 300 * time.Millisecond
+
 // headStart is how long the second carrier waits for the first: max(300 ms, 3 × the network's RTT) × U[0.75, 1.25],
-// at most maxHeadStart.
+// never less than one lost Initial takes to be repaired (quic-go's first probe timeout and one and a half of the
+// network's remembered round trips: the resent Initial out, the server's flight back, the client's Finished out),
+// at most maxHeadStart. Without that floor the head start could be 225 ms, and on a lossy path a QUIC handshake
+// that lost a single datagram lost the race to TCP, which then carried the whole session.
 func headStart(network string) time.Duration {
-	base := max(minHeadStart, 3*carrierMemory.RTT(network))
-	return min(maxHeadStart, time.Duration(float64(base)*(0.75+rand.Float64()/2)))
+	rtt := carrierMemory.RTT(network)
+	base := max(minHeadStart, 3*rtt)
+	h := time.Duration(float64(base) * (0.75 + rand.Float64()/2))
+	if exp.On(expColdReturnQ) {
+		h = max(h, quicInitialPTO+rtt*3/2)
+	}
+	return min(maxHeadStart, h)
 }
 
 // leg is one carrier's dial outcome.
@@ -228,6 +241,7 @@ func settleEarly(cfg *Config, mem *netpath.CarrierMemory, c Carrier) {
 	select {
 	case <-c.HandshakeComplete():
 		rememberIn(mem, cfg, c, false)
+		cfg.proveQUIC()
 	case <-c.Done():
 		mem.SetQUICBlocked(cfg.Network, true, cfg.now())
 	}
@@ -260,6 +274,7 @@ func settleQUIC(cfg *Config, mem *netpath.CarrierMemory, legs <-chan leg, n int,
 				if !decided {
 					rememberIn(mem, cfg, l.c, false)
 					decided = true
+					cfg.proveQUIC() // T carries the session, and QUIC works here: recover-return-q may go back
 				}
 			case !decided && !isCancel(l.err):
 				blocked, decided = true, true
@@ -346,6 +361,14 @@ func contains(kinds []CarrierKind, k CarrierKind) bool {
 }
 
 // now is the session's clock.
+// proveQUIC tells the session that a carrier Q connection completed its handshake on this network although
+// carrier T won the race (recover.go, returnToQ).
+func (c *Config) proveQUIC() {
+	if c.quicProven != nil {
+		c.quicProven()
+	}
+}
+
 func (c *Config) now() time.Time {
 	if c.Now != nil {
 		return c.Now()

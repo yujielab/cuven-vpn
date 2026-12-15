@@ -374,6 +374,13 @@ func dialTCP(ctx context.Context, cfg *Config, d *net.Dialer, addr string) (net.
 // alone again in the background: the first try ms (1000) after T was installed, then at doubling intervals, at most
 // returnTries times. A Q connection that attaches resumes the session on itself (the server then ends T's with
 // GOAWAY 3); a failed try leaves T in place. A path change forgets that Q worked. Cost: one QUIC handshake per try.
+// cold-return-q (built in, R21): a session that carrier T won at its start goes back to Q as well, once QUIC is
+// shown to work on the network (the race's losing Q completed its handshake within the grace, or a 0-RTT flight on
+// Q merely went unheard), and the race's head start is never shorter than one lost Initial takes to repair
+// (race.go, headStart). On a lossy path a QUIC handshake that lost a datagram or two used to hand the whole session
+// to TCP. It needs recover-return-q. Cost: recover-return-q's, one QUIC handshake per try.
+const expColdReturnQ = "cold-return-q"
+
 const (
 	expReturnQ     = "recover-return-q"
 	returnFirstDef = time.Second
@@ -392,19 +399,65 @@ func (s *Session) noteCarrier(a *attachment) {
 	}
 }
 
+// proveQUIC is Config.quicProven: a carrier Q connection completed its handshake on this network although carrier
+// T won the race (a cold start whose QUIC handshake lost a datagram or two).
+func (s *Session) proveQUIC() {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	select {
+	case <-s.qProof:
+	default:
+		close(s.qProof)
+	}
+}
+
+// quicProof closes once QUIC is shown to work on the current network.
+func (s *Session) quicProof() <-chan struct{} {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	return s.qProof
+}
+
+// forgetQUIC forgets, at a path change, everything the last network showed about QUIC.
+func (s *Session) forgetQUIC() {
+	s.qSeen.Store(false)
+	s.qTried.Store(false)
+	s.qProofMu.Lock()
+	s.qProof = make(chan struct{})
+	s.qProofMu.Unlock()
+}
+
 // returnToQ starts recover-return-q's tries for a, an attachment on carrier T: ready closes when a Q attachment is
 // waiting in s.returned. stop ends the tries and waits for them, so run sees every attachment they made.
+//
+// The tries need a reason to think QUIC works here: carrier Q carried the session on this network (qSeen), or a
+// 0-RTT flight on Q merely went unheard before T took over (qTried), or, for a session that T won at its start,
+// the losing Q connection completed its handshake within the race's grace (quicProof). A network remembered as
+// blocking QUIC, or whose Q dial failed or stayed silent through the grace, gives none of them: T stays, no tries.
 func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) {
 	first, ok := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute)
 	order := carrierOrder(&s.cfg)
-	if !ok || a.c.Kind() != CarrierT || !s.qSeen.Load() || len(order) == 0 || order[0] != CarrierQ {
+	if !ok || a.c.Kind() != CarrierT || len(order) == 0 || order[0] != CarrierQ {
 		return nil, func() {}
 	}
+	if !s.qSeen.Load() && !exp.On(expColdReturnQ) {
+		return nil, func() {} // cold-return-q=off: only a session that Q carried goes back, as before R21
+	}
+	proof := s.quicProof()
 	ctx, cancel := context.WithCancel(s.ctx)
 	ch, exited := make(chan struct{}), make(chan struct{})
 	var trying atomic.Bool
 	crash.Go("romeclient.returnToQ", func() {
 		defer close(exited)
+		if !s.qSeen.Load() && !s.qTried.Load() {
+			// T won this session's race: wait for the losing Q's verdict (race.go, settleQUIC), which comes within
+			// quicGrace when QUIC works and never when it does not.
+			select {
+			case <-proof:
+			case <-ctx.Done():
+				return
+			}
+		}
 		wait := first
 		for range returnTries {
 			t := time.NewTimer(wait)
