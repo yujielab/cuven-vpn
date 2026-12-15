@@ -49,7 +49,8 @@ func TestLoadDecoySiteVersionByte(t *testing.T) {
 		t.Error("new-seed site is not the v2 site of the written seed")
 	}
 
-	// Legacy seed: a 32-byte file is read as v1 (version byte prepended in memory) and left untouched on disk.
+	// Legacy seed: a 32-byte file is read as v1, keyed on the whole seed as before R21 (no version byte is
+	// prepended: any seed that is not 33 bytes starting with 2 is v1), and left untouched on disk.
 	legacyPath := filepath.Join(dir, "legacy")
 	legacy := bytes.Repeat([]byte{7}, 32)
 	legacyFile := hex.EncodeToString(legacy) + "\n"
@@ -64,7 +65,7 @@ func TestLoadDecoySiteVersionByte(t *testing.T) {
 		t.Error("legacy seed file was rewritten")
 	}
 	info, _ = os.Stat(legacyPath)
-	wantV1, err := cuventransport.GenerateDecoySite(append([]byte{1}, legacy...), info.ModTime())
+	wantV1, err := cuventransport.GenerateDecoySite(legacy, info.ModTime())
 	if err != nil {
 		t.Fatal(err)
 	}
