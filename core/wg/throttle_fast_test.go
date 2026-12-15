@@ -178,11 +178,11 @@ func TestCarrierFastThrottleNoFalseTrial(t *testing.T) {
 	}
 }
 
-// Off (the default), a policer signature changes nothing: the controller's own windows and dwell decide.
-func TestCarrierFastThrottleOffByDefault(t *testing.T) {
-	if throttleFast.Load() { // the arming alone is built in (TestThrottleStreamArmBuiltIn)
-		t.Fatal("the fast throttle path is on by default")
-	}
+// Off (the lab's CUVEN_LAB_OFF=throttle-fast; built in and on by default: TestThrottleStreamArmBuiltIn), a policer
+// signature changes nothing: the controller's own windows and dwell decide.
+func TestCarrierFastThrottleOff(t *testing.T) {
+	EnableFastThrottle(false)
+	t.Cleanup(func() { EnableFastThrottle(true) })
 	m, d := fastTestManager(t, false)
 	drivePath(t, m, byKind(policedDownload(10_000), clean(30_000)))
 	time.Sleep(1500 * time.Millisecond)
@@ -210,7 +210,8 @@ func TestCarrierFastThrottleDwell(t *testing.T) {
 // A terminated connection's traffic arms a throttle window only with a switch on.
 func TestThrottleStreamArm(t *testing.T) {
 	EnableThrottleStreamArm(false) // built in (on): this test starts from off
-	t.Cleanup(func() { EnableThrottleStreamArm(true) })
+	EnableFastThrottle(false)      // built in (on), and it arms too: off as well
+	t.Cleanup(func() { EnableThrottleStreamArm(true); EnableFastThrottle(true) })
 	d := newFailoverDialers(t)
 	m := failoverManager(t, d, throttleHealth())
 	armed := func() bool {
@@ -252,15 +253,25 @@ func TestThrottleStreamArmBuiltIn(t *testing.T) {
 	if !throttleStreamArm.Load() {
 		t.Fatal("stream arming is not on by default")
 	}
-	if throttleFast.Load() {
-		t.Fatal("the fast throttle path is on by default")
+	if !throttleFast.Load() {
+		t.Fatal("the fast throttle path is not on by default")
 	}
-	if LabSwitches()["wg.throttle-arm"] != "true" || LabSwitches()["wg.throttle-fast"] != "false" {
+	if LabSwitches()["wg.throttle-arm"] != "true" || LabSwitches()["wg.throttle-fast"] != "true" {
 		t.Fatalf("lab switch report: %v", LabSwitches())
 	}
 	applyBuiltins("throttle-arm")
 	if throttleStreamArm.Load() {
 		t.Fatal("CUVEN_LAB_OFF=throttle-arm left the arming on")
+	}
+	if !throttleFast.Load() {
+		t.Fatal("CUVEN_LAB_OFF=throttle-arm turned the fast path off too")
+	}
+	applyBuiltins("throttle-fast")
+	if throttleFast.Load() {
+		t.Fatal("CUVEN_LAB_OFF=throttle-fast left the fast path on")
+	}
+	if !throttleStreamArm.Load() {
+		t.Fatal("CUVEN_LAB_OFF=throttle-fast turned the arming off too")
 	}
 }
 

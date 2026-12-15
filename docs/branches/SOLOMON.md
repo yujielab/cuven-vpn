@@ -116,8 +116,10 @@ The plan is RESUME-PLAN.md, in the same folder.
      the watchdog as `term-watch`, and R1's windows as `throttle-arm` (r20-robustness; `CUVEN_LAB_OFF` names turn
      them off in the lab). Unit-tested only: the lab cell that showed the bug (UDP policed to 1 Mbit/s mid-download,
      no move to TCP in 120 s, n=10) has not been re-run with the fix.
-   - A faster path to the TCP A/B on a policer signature exists behind `wg.EnableFastThrottle`, off by default.
-     Its guard against random loss is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run.
+   - A faster path to the TCP A/B on a policer signature (`wg.EnableFastThrottle`) is built in and on by default
+     since the R20 integration (owner SGT 12/15; lab kill-switch name `throttle-fast`). Its guard against random loss
+     is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run. A signature only starts the 15 s
+     TCP A/B, which keeps HTTP/3 unless TCP is clearly faster.
    - The client's bb1 request overrides the relay's losstol downlink.
 4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs.
 

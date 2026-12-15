@@ -7,8 +7,10 @@ import (
 )
 
 // Stream arming (built in, on by default: a bug fix; lab kill-switch name "throttle-arm") and the fast throttle path
-// (EnableFastThrottle, off by default: its thresholds come from n ≤ 2 lab runs and the final form has not been
-// lab-run, so it stays a switch until measured).
+// (EnableFastThrottle; built in, on by default since the R20 integration, lab kill-switch name "throttle-fast"). Its
+// thresholds come from n ≤ 2 lab runs and the final form has not been lab-run; its guard against random loss is
+// unit-tested (TestFastSignatureNotOnRandomLoss), and a signature only starts the 15 s TCP A/B, which keeps HTTP/3
+// when TCP is not clearly faster.
 //
 // Two things keep the measured-then-switch controller (carriers_throttle.go) from helping on a path whose UDP an ISP
 // polices to 1–2 Mbit/s while TCP passes:
@@ -64,7 +66,7 @@ var (
 // throttled path (lab, UDP policed to 1 Mbit/s mid-download, n=10: no move to TCP in 120 s). Read live.
 func EnableThrottleStreamArm(on bool) { throttleStreamArm.Store(on) }
 
-// EnableFastThrottle turns the policer-signature path to the TCP A/B on (default off: a proposal). It includes
+// EnableFastThrottle turns the policer-signature path to the TCP A/B on or off (built in, on by default). It includes
 // EnableThrottleStreamArm's arming. Read live.
 func EnableFastThrottle(on bool) { throttleFast.Store(on) }
 

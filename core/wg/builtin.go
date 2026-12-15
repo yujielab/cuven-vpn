@@ -32,6 +32,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"fast-stall":      &fastStall,
 	"term-watch":      &termWatch,
 	"throttle-arm":    &throttleStreamArm, // TCP-TERM streams arm throttle rule R1's windows (throttle_fast.go)
+	"throttle-fast":   &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
 	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
 }
