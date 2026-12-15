@@ -180,6 +180,11 @@ type Config struct {
 	// unchanged: DATAGRAMs under the connection's own controller (NewReno in 高安全). The relay still carries only
 	// WireGuard ciphertext. A relay that does not grant rc changes nothing.
 	ReliableDownload bool
+	// ReliableGated (智能 under loss; gated.go) asks an HTTPS/3 relay for NEG rcg: each side sends its data envelopes
+	// on the request stream only while its direction is lossy and backlogged, and as DATAGRAMs otherwise. Loss
+	// repair, duplicates and the controllers stay as configured. Ignored with ReliableDownload (rc is asked alone).
+	// A relay that does not grant rcg changes nothing.
+	ReliableGated bool
 	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
 	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
 	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
@@ -558,6 +563,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				junk:          cfg.InitialJunk,
 				ackDecimation: carrierAckDecimation(cfg),
 				trm:           m.trm.wanted,
+				innerIdle:     m.innerIdle,
+				innerWait:     m.waitInner,
+				gated:         cfg.ReliableGated && !cfg.ReliableDownload,
 				flight:        flight,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,

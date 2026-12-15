@@ -133,6 +133,7 @@ func (t *tcpTerm) routeUDP(packet []byte) bool {
 		return false
 	}
 	if flow == nil {
+		t.wakeForFlow() // term_activity.go: a new flow ends a hibernation
 		granted := t.standard.Load() && t.grantedUDP() != nil
 		if !granted {
 			if ac := t.mgr.current.Load(); ac != nil {
@@ -338,6 +339,7 @@ func (s *udpTermSession) deliver(payload []byte) {
 	if len(payload) > s.max {
 		return
 	}
+	s.term.noteInner() // term_activity.go: a received datagram is inner activity
 	select {
 	case s.in <- payload:
 	case <-s.done:
@@ -380,6 +382,7 @@ func (s *udpTermSession) sendPayload(payload []byte) error {
 		return errUDPTermClosed
 	default:
 	}
+	s.term.noteInner() // term_activity.go: a sent datagram is inner activity
 	return s.io.Send(0, payload)
 }
 

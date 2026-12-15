@@ -296,10 +296,11 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// granted rc sends nothing as a DATAGRAM, so loss repair, split envelopes and flow-start copies have no
 		// work: they are withdrawn rather than run over a reliable stream.
 		if !quic {
-			granted.bits &^= NegSetOf(NegRC, NegOrd)
+			granted.bits &^= NegSetOf(NegRC, NegOrd, NegRCG)
 		}
 		if granted.bits.Has(NegRC) {
-			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd)
+			// rcg (gated_carriage.go) is the other way to use the stream and keeps fec, dup and spl: never both.
+			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd, NegRCG)
 		}
 		// R18 ordered loss repair (fec_order.go) is a way to run fec: never without it.
 		if !granted.bits.Has(NegFEC) {
@@ -482,6 +483,13 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 		// The envelope takes the fallback path whatever its padding, so pad it as usual rather than reveal its exact
 		// length there (as the client does).
 		room = MaxDatagramSize
+	}
+	if kind == Data && len(data) > ReliableMin() && !reliableUnpaddedOff.Load() {
+		// R21 loss-8 (reliable_unpadded.go): on a backlogged reliable stream the packets are full whatever the
+		// envelope's padding, so it is sealed at its own size.
+		if b, ok := s.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
+			room = len(data) + s.codec.Overhead()
+		}
 	}
 	packet, err := s.codec.SealLimit(ServerToClient, kind, data, room)
 	if err != nil {

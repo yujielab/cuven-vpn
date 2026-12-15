@@ -147,6 +147,8 @@ type FECSession struct {
 	collect     func([]byte)
 	// ord is ordered release (fec_order.go; R18 proposal, off unless SetOrdered).
 	ord fecOrder
+	// sparse is sparse real-time repair (fec_sparse.go; Cuven Rome's udpfec only, off unless SetSparseRepair).
+	sparse fecSparse
 	// coverMsgs: cover goes as numbered SeqData and arriving cover messages are dropped (fec_cover.go, P6).
 	coverMsgs bool
 }
@@ -293,6 +295,7 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 		s.forceCredit = min(s.forceCredit+2*float64(l.Repairs)/float64(l.Step), 2)
 	}
 	s.repairsLocked(s.enc.Add(seq, msg))
+	s.sparseRepairLocked(now, len(msg))
 	s.armLocked(now)
 }
 

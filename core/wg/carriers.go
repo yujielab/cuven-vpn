@@ -685,6 +685,13 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead(), copied)
 			}
 		}
+		if rcUnpadded.Load() && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() {
+			// R21 loss-8 (cuventransport/reliable_unpadded.go): on a backlogged reliable stream the packets are
+			// full whatever the envelope's padding, so it is sealed at its own size.
+			if b, ok := ac.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
+				limit = len(payload) + ac.codec.Overhead()
+			}
+		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 		if err != nil {
 			return 0, 0, err
@@ -720,6 +727,7 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int, copied bool) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
+	censusSend(censusEnvelope(kind, payload))
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()
@@ -734,6 +742,25 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		post(m.throttle)
 	}
 	return wire, framing, nil
+}
+
+// censusEnvelope names an envelope for the idle-send census (census_sim.go).
+func censusEnvelope(kind cuventransport.Kind, payload []byte) string {
+	switch {
+	case kind == cuventransport.Probe:
+		return "probe"
+	case kind == cuventransport.ProbeAck:
+		return "probe-ack"
+	case kind != cuventransport.Data:
+		return "envelope-other"
+	case isWireGuardKeepalive(payload):
+		return "wg-keepalive"
+	case isWireGuardTransportData(payload):
+		return "wg-data"
+	case isWireGuardInitiation(payload):
+		return "wg-handshake"
+	}
+	return "wg-other"
 }
 
 // isWireGuardTransportData reports a WireGuard transport message with content

@@ -143,6 +143,23 @@ func (m *carrierManager) staleAfterSleep() bool {
 	return time.Now().UnixNano()-sleptAt > int64(timeout)
 }
 
+// waitInner blocks while the tunnel is idle and reports true at the next inner packet, or false when done closes
+// (the samplers' parking place: internal/idletick).
+func (m *carrierManager) waitInner(done <-chan struct{}) bool {
+	s := &m.idle
+	for {
+		ch := *s.wake.Load()
+		if !s.idle(time.Now()) {
+			return true
+		}
+		select {
+		case <-ch:
+		case <-done:
+			return false
+		}
+	}
+}
+
 // InnerIdle reports whether the tunnel is idle: asleep, or no inner packet for innerIdleAfter. since is the time
 // of the latest inner packet.
 func (t *Tunnel) InnerIdle() (idle bool, since time.Time) {

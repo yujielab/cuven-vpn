@@ -264,6 +264,7 @@ func (s *tcpTermSession) admit(st *termStream) bool {
 	s.streams[st] = struct{}{}
 	t.holders[s] = struct{}{}
 	t.active.Add(1)
+	t.counters.raise(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPSessionPeak }, uint64(len(s.streams)))
 	return true
 }
 

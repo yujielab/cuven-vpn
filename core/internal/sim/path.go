@@ -215,6 +215,10 @@ func (l *link) snapshot() Stats {
 type Path struct {
 	up, down *link
 	ends     [2]*Endpoint
+	// Tap, when set before the path carries anything, sees every packet an endpoint sends (arrived false, before
+	// the link's loss and delay) and every packet delivered to an endpoint (arrived true), on the sender's or the
+	// link's goroutine. from is the sending endpoint.
+	Tap func(from, size int, arrived bool)
 }
 
 // NewPath returns a path with the given impairments upstream (0 → 1) and downstream (1 → 0) and its two endpoints.
@@ -223,8 +227,14 @@ func NewPath(up, down Impairment, seed uint64) *Path {
 	p := &Path{}
 	p.ends[0] = newEndpoint(0, p)
 	p.ends[1] = newEndpoint(1, p)
-	p.up = newLink(up, seed, func(pk Packet) { p.ends[1].arrive(pk) })
-	p.down = newLink(down, seed+1, func(pk Packet) { p.ends[0].arrive(pk) })
+	deliver := func(pk Packet) {
+		if p.Tap != nil {
+			p.Tap(pk.From, len(pk.Data), true)
+		}
+		p.ends[pk.To].arrive(pk)
+	}
+	p.up = newLink(up, seed, deliver)
+	p.down = newLink(down, seed+1, deliver)
 	return p
 }
 
@@ -242,6 +252,9 @@ func (p *Path) Stats() (up, down Stats) { return p.up.snapshot(), p.down.snapsho
 
 func (p *Path) send(from int, data []byte) {
 	pk := Packet{Data: data, From: from, To: 1 - from}
+	if p.Tap != nil {
+		p.Tap(from, len(data), false)
+	}
 	if from == 0 {
 		p.up.send(pk)
 	} else {
