@@ -1,6 +1,8 @@
 package rometest
 
 import (
+	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -8,6 +10,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/rome/flowcopy"
+	"github.com/yujielab/cuven-vpn/core/romeclient"
 )
 
 // flowCopyRun fetches flows small objects, one new TCP flow each, over a session across spec, and returns how many
@@ -134,5 +137,67 @@ func TestRomeFlowCopyArmsAfterLoss(t *testing.T) {
 		if frames == 0 || frames > flowcopy.Copies*armed {
 			t.Errorf("%s: %d copy frames for %d armed flows, want 1 to %d (at most %d per flow)", end.name, frames, armed, flowcopy.Copies*armed, flowcopy.Copies)
 		}
+	}
+}
+
+// The client arms a new TCP flow's first request and nothing else: not the session request, and not the request
+// that resumes a flow on a new connection (the relay arms fresh flows only, too). With the lab's always-on arm,
+// from before the session starts: one flow, one armed stream; the connection is cut, the session and the flow
+// resume on a new one, and the count has not moved.
+func TestRomeFlowCopyArmsNewFlowsOnly(t *testing.T) {
+	exp.Set("flowcopy-always")
+	t.Cleanup(func() { exp.Set("") })
+	echo := EchoTCP(t)
+	c0 := flowcopy.ClientArmed.Load()
+	r := Start(t, Options{Resume: true})
+	link := r.NewUser(t, "")
+	s := romeclient.New(romeclient.Config{Link: link, Order: []romeclient.CarrierKind{romeclient.CarrierQ},
+		Tickets: romeclient.NewTicketStore(link)})
+	t.Cleanup(func() { _ = s.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := flowcopy.ClientArmed.Load() - c0; n != 0 {
+		t.Fatalf("%d streams armed by the session's start, want none: the session request is not a flow", n)
+	}
+	c, err := s.OpenTCP(ctx, echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	echoOnce := func(msg string) {
+		t.Helper()
+		if _, err := c.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(c, got); err != nil || string(got) != msg {
+			t.Fatalf("echo %q: %q, %v", msg, got, err)
+		}
+	}
+	echoOnce("before the cut")
+	if n := flowcopy.ClientArmed.Load() - c0; n != 1 {
+		t.Fatalf("%d streams armed after one new flow, want 1", n)
+	}
+	before := s.Stats().Reconnections
+	if r.Cut() == 0 {
+		t.Fatal("the relay had no connection to cut")
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for s.Stats().Reconnections == before || s.Stats().Carrier == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the session did not re-attach after the cut")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	echoOnce("after the resume")
+	if st := s.Stats(); st.FlowsResumed == 0 {
+		t.Fatalf("the flow was not resumed (stats %+v): the test needs a resume request", st)
+	}
+	if n := flowcopy.ClientArmed.Load() - c0; n != 1 {
+		t.Fatalf("%d streams armed after the resume, want still 1: a resumed flow's request and the new session request are not armed", n)
 	}
 }
