@@ -9,6 +9,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
 // romeLostWait is how long a flow whose stream failed waits to learn whether its session lost the connection (and
@@ -73,6 +74,27 @@ type romeFlowStream struct {
 	once  sync.Once
 	gen   int
 	conn  *romeConn // The connection the stream belongs to.
+	// pri is the stream's place among the connection's flows (core/rome/sched, carrier Q); nil: not scheduled.
+	// The flow's write lock guards it.
+	pri *sched.Flow
+}
+
+// writeSched writes data to the stream with write, cut at the scheduling classes' bounds so that each part leaves
+// with its class's urgency. The flow's write lock is held.
+func (st *romeFlowStream) writeSched(write func([]byte) (int, error), data []byte) error {
+	if st.pri == nil {
+		_, err := write(data)
+		return err
+	}
+	for len(data) > 0 {
+		n := st.pri.Chunk(len(data))
+		st.pri.Before(n)
+		if _, err := write(data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (st *romeFlowStream) close() { st.once.Do(func() { close(st.ended) }) }
@@ -134,7 +156,7 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.mu.Unlock()
 	f.cond.Broadcast()
 	if len(resend) > 0 {
-		if _, err := st.w.Write(resend); err != nil {
+		if err := st.writeSched(st.w.Write, resend); err != nil {
 			f.wmu.Unlock()
 			go f.lost(st)
 			return recv, true
@@ -271,7 +293,7 @@ func (f *romeTCPFlow) writeAt(st *romeFlowStream, off uint64, data []byte, kept 
 	if k, ok := st.w.(interface{ WriteKept([]byte) (int, error) }); ok && kept {
 		write = k.WriteKept // keptwrite-relay: the stream's frames hold the resume buffer's bytes
 	}
-	if _, err := write(data); err != nil {
+	if err := st.writeSched(write, data); err != nil {
 		go f.lost(st)
 		return
 	}

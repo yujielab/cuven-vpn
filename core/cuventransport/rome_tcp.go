@@ -153,6 +153,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		}
 		romeReadAhead(str)
 		st.w, st.halfClose = str, true
+		st.pri = rc.budget.NewFlow(str.SetPriority) // interactive first (core/rome/sched); nil with sched off
 		st.end = func(reset bool) {
 			if reset {
 				str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
