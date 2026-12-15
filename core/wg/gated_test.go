@@ -1,0 +1,79 @@
+package wg
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
+
+// TestSmartGatedBuiltIn: "smart-rcg" is a built-in default with a lab opt-out, and only Config.ReliableGated asks
+// rcg, never beside rc.
+func TestSmartGatedBuiltIn(t *testing.T) {
+	t.Cleanup(func() { applyBuiltins("") })
+	applyBuiltins("")
+	if !SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "true" {
+		t.Fatal("smart-rcg is not on by default")
+	}
+	applyBuiltins("smart-rcg")
+	if SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "false" {
+		t.Fatal("CUVEN_LAB_OFF=smart-rcg left it on")
+	}
+	ask := func(cfg Config) cuventransport.NegSet {
+		return quicFeatures(cfg, TunnelCCBBR1, cuventransport.ClientFeatures{}).Bits
+	}
+	if ask(Config{}).Has(cuventransport.NegRCG) {
+		t.Error("rcg asked without ReliableGated")
+	}
+	if got := ask(Config{ReliableGated: true, LossRepair: true}); !got.Has(cuventransport.NegRCG) || !got.Has(cuventransport.NegFEC) || got.Has(cuventransport.NegRC) {
+		t.Errorf("ReliableGated asked %v, want rcg and fec without rc", got)
+	}
+	if got := ask(Config{ReliableGated: true, ReliableDownload: true}); got.Has(cuventransport.NegRCG) || !got.Has(cuventransport.NegRC) {
+		t.Errorf("ReliableGated with ReliableDownload asked %v, want rc alone", got)
+	}
+}
+
+// TestSmartGatedCarrier: with rcg granted the carrier gates its upload and changes nothing else (no reliable
+// carriage, no hidden loss, no loss-tolerant controller), loss repair stays granted, and packets cross in both
+// directions on a clean path and on a lossy one. A relay that does not offer rcg leaves the carrier as it was.
+func TestSmartGatedCarrier(t *testing.T) {
+	for _, offer := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		bits := cuventransport.NegSetOf(cuventransport.NegFEC)
+		if offer {
+			bits = bits.With(cuventransport.NegRCG).With(cuventransport.NegRC)
+		}
+		env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{Offer: bits}},
+			cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{CarrierHTTPS3}
+		cfg.ReliableGated, cfg.LossRepair = true, true
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
+		granted := client.RelayGranted()
+		if granted.Has(cuventransport.NegRCG) != offer || granted.Has(cuventransport.NegRC) || !granted.Has(cuventransport.NegFEC) {
+			t.Fatalf("offer rcg %v: granted %v, want fec, rcg only when offered, never rc", offer, granted)
+		}
+		carrier, ok := client.mgr.current.Load().conn.(*https3Carrier)
+		if !ok {
+			t.Fatal("carrier is not HTTPS/3")
+		}
+		if carrier.gated != offer || carrier.reliable || carrier.lossHidden || carrier.trm != nil {
+			t.Fatalf("offer rcg %v: gated %v, reliable %v, lossHidden %v, loss-tolerant uplink %v", offer, carrier.gated,
+				carrier.reliable, carrier.lossHidden, carrier.trm != nil)
+		}
+		// The gate starts on the stream, so the first upload rode it; without the grant nothing does.
+		if sent := carrier.capsules.Load(); (sent > 0) != offer {
+			t.Fatalf("offer rcg %v: %d upload capsules after the first round trip", offer, sent)
+		}
+		// The gate starts on the stream: the first envelopes of both directions ride it, then as the path shows no
+		// loss or load they return to DATAGRAMs. Both lanes deliver (a DATAGRAM may be lost: the round trip retries).
+		env.quic.delay.Store(int64(10 * time.Millisecond))
+		env.quic.loss.Store(30_000) // 3 %
+		for range 5 {
+			eventuallyRoundTrip(t, ctx, client, env.server.tun, 900)
+		}
+	}
+}

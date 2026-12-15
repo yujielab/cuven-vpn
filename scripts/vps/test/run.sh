@@ -1033,6 +1033,8 @@ test_tcp_term_default() {
     expect_grep '^tcp_termination=1$' "$settings"
     # UDP-TERM and its loss repair come with the TCP-TERM default (built into 标准, SGT 12/9).
     expect_grep '^ExecStart=.* -tcp-termination -udp-termination -udp-termination-fec( |$)' "$unit"
+    # Ordered retransmission goes with TCP termination (built in, R21).
+    expect_grep '^ExecStart=.* -udp-termination-fec -ordered-retransmit( |$)' "$unit"
     expect_grep '^udp_termination=1$' "$settings"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
@@ -1684,6 +1686,39 @@ test_peer_privacy() {
     expect_status 0 install_cuven --peer-scrub
     expect_status 0 ctl uninstall --yes
     [[ ! -e ${quiet%/*} ]] || fail "uninstall left the helper's drop-in directory"
+}
+
+# PRIV-2 (DESIGN19 R21): --conntrack-timeout is off by default (host-wide, the operator's call). When on it writes
+# the host-wide conntrack timeout to 99-cuven.conf, loads nf_conntrack at boot (so the sysctl exists before
+# systemd-sysctl applies the file), names the host-wide sysctl in the summary, and is kept across a plain re-run.
+test_conntrack_timeout() {
+    new_env conntrack-timeout
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf settings=$root/etc/cuven/cuven.conf
+    # Off by default.
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep '^conntrack_timeout=0$' "$settings"
+    expect_no_grep 'Conntrack timeout:' "$env/err"
+    [[ ! -e $modules ]] || expect_no_grep '^nf_conntrack$' "$modules"
+    # Opt-in: the host-wide line, the module loaded now and at boot, and a summary that names the sysctl.
+    expect_status 0 install_cuven --conntrack-timeout
+    expect_grep '^net.netfilter.nf_conntrack_tcp_timeout_established = 7440$' "$file"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    expect_grep '^modprobe nf_conntrack$' "$STUB_LOG"
+    expect_grep '^nf_conntrack$' "$modules"
+    expect_grep 'Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440' "$env/err"
+    # Kept across a plain re-run (an existing install keeps its saved choice).
+    expect_status 0 install_cuven
+    expect_grep '^net.netfilter.nf_conntrack_tcp_timeout_established = 7440$' "$file"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    # Opt-out removes the line, the module and the summary.
+    expect_status 0 install_cuven --no-conntrack-timeout
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep '^conntrack_timeout=0$' "$settings"
+    expect_no_grep 'Conntrack timeout:' "$env/err"
+    [[ ! -e $modules ]] || expect_no_grep '^nf_conntrack$' "$modules"
+    # Mutually exclusive.
+    expect_status 2 install_cuven --conntrack-timeout --no-conntrack-timeout
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
@@ -2930,7 +2965,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_udp_term test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_conntrack_timeout test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome test_mirage
     test_rome_2in1 test_rome_upgrade_offer
 )

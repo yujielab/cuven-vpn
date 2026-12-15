@@ -1105,7 +1105,14 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	if !m.reachable(h) {
 		return false
 	}
-	m.probePathEvent() // outage_recover.go: the OS says a network is available
+	// outage_recover.go: one probe when the OS says the path may be back or new, not on every update. A hint that
+	// only changed cost or family flags (constrained, expensive, IPv6 appearing) says nothing about the path, and
+	// answering each with a packet would let whoever can cause such updates draw probes. The previous hint counts
+	// when it was unavailable: unavailable hints are stored above, so a Wi-Fi that returns after an outage has the
+	// old interface and network names and would otherwise look unchanged.
+	if known && (!old.Available || !old.SameInterface(h) || old.Network != h.Network) {
+		m.probePathEvent()
+	}
 	if known && old.SameInterface(h) {
 		if old.Network != h.Network {
 			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,

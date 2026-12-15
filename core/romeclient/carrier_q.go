@@ -18,8 +18,10 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/flowcopy"
 	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
@@ -93,6 +95,11 @@ type qCarrier struct {
 	verified chan struct{}
 	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched); nil with sched off.
 	budget *sched.Budget
+	// losses dates the connection's declared losses for the flow-start copies (core/rome/flowcopy).
+	losses flowcopy.Watch
+	// windowCfg is the dial's settings, whose streamWindow the connection's receive windows are checked against
+	// for its whole life (windowAllowed; a kept connection's is re-pointed, race.go windowRef).
+	windowCfg *Config
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -109,10 +116,9 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
-	if d, ok := probeCeiling(); ok {
-		// recover-probe (recover.go; quic-go patch 37): a silent path is probed every d while the session has demand.
-		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
-	}
+	// probe-heard (recover.go; quic-go patch 58): the first packet heard while probe timeouts run is answered with
+	// one probe at once. The timer is quic-go's.
+	qc.ProbeOnHeard = exp.On(expProbeHeard)
 	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
@@ -168,7 +174,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		h3.RememberedSettings = early.Settings
 	}
 	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
-		verified: verified}
+		verified: verified, windowCfg: cfg}
 	if exp.On(sched.Switch) {
 		q.budget = sched.NewBudget()
 	}
@@ -239,9 +245,8 @@ func (q *qCarrier) Heard() <-chan struct{} {
 	return heard
 }
 
-// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
-func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
-func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
+// Received counts the server's packets.
+func (q *qCarrier) Received() uint64 { return q.conn.ConnectionStats().PacketsReceived }
 
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
@@ -260,6 +265,13 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	str, err := q.cc.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if q.armFlowCopy(time.Now()) {
+		// The request and the flow's first bytes leave twice more (core/rome/flowcopy; quic-go patch 38). Before
+		// the first write.
+		str.SetRepeat(flowcopy.Below, cuventransport.FlowDupSpacing, flowcopy.Busy)
+		str.SetRepeatCopies(flowcopy.Copies)
+		flowcopy.ClientArmed.Add(1)
 	}
 	if err := str.SendRequestHeader(req); err != nil {
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -282,6 +294,20 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		s.rsp <- response{rsp, err}
 	}()
 	return s, nil
+}
+
+// armFlowCopy reports whether a stream opened now sends its start twice: the flowcopy switch, a completed
+// handshake (never a 0-RTT packet) and a loss this connection declared in the last flowcopy.Window, or the lab's
+// flowcopy-always.
+func (q *qCarrier) armFlowCopy(now time.Time) bool {
+	complete := false
+	select {
+	case <-q.conn.HandshakeComplete():
+		complete = true
+	default:
+	}
+	return flowcopy.Arm(exp.On(flowcopy.Client), complete, exp.On(flowcopy.Always), &q.losses,
+		q.conn.ConnectionStats().PacketsLost, now)
 }
 
 type response struct {

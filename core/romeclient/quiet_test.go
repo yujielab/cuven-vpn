@@ -13,14 +13,15 @@ import (
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
-// superviseBefore is supervise as it was before quiet timers (a 250 ms time.Ticker), kept word for word as the golden
-// test's reference, but for the test's tick counter and its keepalive draws (idleSilence).
+// superviseBefore is supervise as it was before quiet timers (a 250 ms time.Ticker, the jittered pings of R21), kept
+// word for word as the golden test's reference, but for the test's tick counter and its draws (idleSilence, pingDraw).
 func (s *Session) superviseBefore(a *attachment, fired *int) ReconnectReason {
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	idleUntil := s.cfg.Now().Add(s.idleSilence())
 	var pingID, ticks uint64
 	wasActive := false
+	pings := pinger{gap: s.pingDraw}
 	var checkSince time.Time               // a Check's PING is out: the path is dead without a PONG within deadAfter
 	returned, stopReturn := s.returnToQ(a) // recover-return-q (recover.go): nil without it
 	defer stopReturn()
@@ -57,7 +58,6 @@ func (s *Session) superviseBefore(a *attachment, fired *int) ReconnectReason {
 		}
 		s.sendAcks(a)
 		ticks++
-		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
@@ -66,7 +66,7 @@ func (s *Session) superviseBefore(a *attachment, fired *int) ReconnectReason {
 			if now.Sub(time.Unix(0, a.pong.Load())) > deadAfter {
 				return ReconnectDeadPath
 			}
-			if ticks%pingTicks == 0 {
+			if pings.due(now) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
@@ -90,6 +90,11 @@ func superviseSchedule(t *testing.T, before bool, span time.Duration, scripted b
 		s.silence = func() time.Duration { // 10–20 s, the same series in every run
 			draws++
 			return 10*time.Second + time.Duration(draws*3777%10000)*time.Millisecond
+		}
+		gaps := 0
+		s.pingDraw = func() time.Duration { // 0.5–1.5 s, the same series in every run
+			gaps++
+			return 500*time.Millisecond + time.Duration(gaps*619%1000)*time.Millisecond
 		}
 		a := &attachment{s: s, c: newFakeCarrier(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
 		start := time.Now()
@@ -148,7 +153,7 @@ func superviseSchedule(t *testing.T, before bool, span time.Duration, scripted b
 				m.kick()
 			})
 			at(120400*time.Millisecond, s.Check)
-			at(130*time.Second, func() { s.waiting.Add(1); s.kickSupervise() }) // an opener waits, as current does
+			at(130*time.Second, func() { s.waiting.Add(1) }) // an opener waits
 			at(131300*time.Millisecond, func() { s.waiting.Add(-1) })
 			at(150700*time.Millisecond, func() { addFlow(f2) })
 			at(151900*time.Millisecond, func() { set(f2, func() { f2.recv = 77 }) })
@@ -173,10 +178,10 @@ func superviseSchedule(t *testing.T, before bool, span time.Duration, scripted b
 
 // The golden schedule (R21 efficiency-5): through idle stretches, two flows with acknowledgements, a UDP payload, a
 // connection check and a waiting opener, supervise with quiet timers posts the same capsules at the same instants
-// as the loop it replaces (the keepalive, ROME_FLOW_ACK and ROME_PING), and so does quiet=off.
+// as the loop it replaces (the keepalive, ROME_FLOW_ACK and the jittered ROME_PING), and the default is that loop.
 func TestSuperviseScheduleGolden(t *testing.T) {
 	t.Cleanup(func() { exp.Set("") })
-	exp.Set("")
+	exp.Set("quiet")
 	const span = 200 * time.Second
 	want, wantFires := superviseSchedule(t, true, span, true)
 	count := func(events []string, typ uint64) (n int) {
@@ -202,20 +207,21 @@ func TestSuperviseScheduleGolden(t *testing.T) {
 	}
 	t.Logf("scripted %v: %d capsules at the same instants; timer fires %d before, %d with quiet timers", span, len(want), wantFires, fires)
 
-	exp.Set("quiet=off")
+	// Without the experiment (the default) the loop is the ticker's, fire for fire.
+	exp.Set("")
 	off, offFires := superviseSchedule(t, false, span, true)
 	if !slices.Equal(off, want) {
-		t.Fatalf("quiet=off changed the schedule.\nbefore: %v\noff:    %v", want, off)
+		t.Fatalf("the default changed the schedule.\nbefore: %v\ndefault: %v", want, off)
 	}
 	if offFires != wantFires {
-		t.Fatalf("quiet=off: %d timer fires, want the ticker's %d", offFires, wantFires)
+		t.Fatalf("the default: %d timer fires, want the ticker's %d", offFires, wantFires)
 	}
 }
 
 // An idle hour: the loop wakes once per keepalive, not 4 times a second, and the keepalives are the same.
 func TestSuperviseIdleHourFires(t *testing.T) {
 	t.Cleanup(func() { exp.Set("") })
-	exp.Set("")
+	exp.Set("quiet")
 	want, wantFires := superviseSchedule(t, true, time.Hour, false)
 	got, fires := superviseSchedule(t, false, time.Hour, false)
 	if !slices.Equal(got, want) {
@@ -233,12 +239,12 @@ func TestSuperviseIdleHourFires(t *testing.T) {
 // The loops without an event to wait for back off only with quiet timers on.
 func TestQuietBackoffFollowsTheSwitch(t *testing.T) {
 	t.Cleanup(func() { exp.Set("") })
-	exp.Set("")
+	exp.Set("quiet")
 	if o := quietBackoff(quietWatchMax, &watchFires); o.Backoff != quietWatchMax || o.Fires != &watchFires {
-		t.Fatalf("built in: %+v", o)
+		t.Fatalf("quiet: %+v", o)
 	}
-	exp.Set("quiet=off")
+	exp.Set("")
 	if o := quietBackoff(quietSampleMax, &sampleFires); o.Backoff != 0 {
-		t.Fatalf("quiet=off backs off to %v", o.Backoff)
+		t.Fatalf("the default backs off to %v", o.Backoff)
 	}
 }

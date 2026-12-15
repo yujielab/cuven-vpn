@@ -399,7 +399,11 @@ PRIV-2 scope:
 
 - `-peer-scrub`, off by default, as a new periodic job in the root helper, driven by the relay's "no live carrier session" signal.
 - Proven never to race a rotation, a revert or an enrollment sync, and that code reading `LatestHandshakes` behaves with zeroed values.
-- conntrack entries are flushed or shortened at teardown under the same flag.
+- conntrack entries are shortened by a **separate** installer opt-in `--conntrack-timeout` (R21), off by default: it
+  sets `net.netfilter.nf_conntrack_tcp_timeout_established = 7440` in `99-cuven.conf` (kernel default 432000). It is
+  its own flag, not peer-scrub's, because the sysctl is **host-wide** — it changes every program's TCP conntrack on
+  the server, not only the relay — so it is the operator's call. The install summary names the host-wide sysctl when
+  the flag is used; `--no-conntrack-timeout` is the default.
 - `cuvenctl status` hides per-peer times and counters unless asked.
 - `TestRelayResidue` covers disk, the whole journal, kernel WireGuard state, conntrack and the resolver cache/log. Process memory is reported as measured, with no pass line.
 - Claim wording: "a test you can rerun on your own relay", never "audited" or "no logs" for the host.

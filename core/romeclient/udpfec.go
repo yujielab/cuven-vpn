@@ -7,6 +7,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -44,6 +45,24 @@ func (q *qCarrier) rtt() (time.Duration, time.Duration) {
 func (q *qCarrier) lossStats() (sent, lost uint64) {
 	st := q.conn.ConnectionStats()
 	return st.PacketsSent, st.PacketsLost
+}
+
+// senderFloor is the uplink's loss-tolerant sender's floor, for udpfec's gate (R21 loss-2a); not ok when the uplink
+// runs another sender.
+func (q *qCarrier) senderFloor() (losstol.FloorSample, bool) {
+	return cuventransport.RomeSenderFloor(q.conn)
+}
+
+// senderFloorOf returns the attachment's connection's floor source, or nil when the carrier has none.
+func senderFloorOf(a Attachment) func() (losstol.FloorSample, bool) {
+	if at, ok := a.(*attachment); ok {
+		if f, ok := at.c.(interface {
+			senderFloor() (losstol.FloorSample, bool)
+		}); ok {
+			return f.senderFloor
+		}
+	}
+	return nil
 }
 
 // lossStats returns the attachment's connection's packet counts, or nil when the carrier has none.
@@ -127,6 +146,7 @@ func (m *udpFlows) startFECLocked(a Attachment) {
 	f.tx.Total = &m.fecSplit
 	f.gate.Total = &m.fecGateOns
 	f.gate.OnLoss = f.session.SeedLoss
+	f.gate.Floor = senderFloorOf(a)
 	m.fec = f
 }
 

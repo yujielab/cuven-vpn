@@ -610,6 +610,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	lossRepair, flowDup := pushLossFeatures(https3, mode.high)
 	// Only 高安全 asks for rc. Legacy 智能 starts have both high and smart set.
 	reliableDownload := https3 && mode.high && !mode.smart && !wg.BuiltinOff("rc")
+	reliableGated := reliableGatedConfig(https3, mode)
 	pq := pqForwardConfig(https3, mode)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
@@ -643,6 +644,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			LossRepair:       lossRepair,
 			FlowDuplication:  flowDup,
 			ReliableDownload: reliableDownload,
+			ReliableGated:    reliableGated,
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
 			NoACKShape: !ackShapeOn(mode.high),
 			// 后量子前向安全 (experimental_pqforward.go): built in on HTTPS/3 when the relay grants pqr.

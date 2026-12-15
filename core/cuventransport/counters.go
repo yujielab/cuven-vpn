@@ -42,6 +42,10 @@ type RelayCounters struct {
 	// their destination); CarrierTCPRefused those refused (403 egress policy, 503 limits); CarrierTCPDialFailed those
 	// whose destination refused or did not answer (502). Descriptive; no destination is kept.
 	CarrierTCPStreams, CarrierTCPRefused, CarrierTCPDialFailed atomic.Uint64
+	// CarrierTCPSessionPeak is the most TCP connections one session has had terminated at the same time since the
+	// relay started (a page's burst of connections shows here: a value stuck at 15 would mean the listener's 16
+	// streams were never raised). A high-water mark, not a count; no session or destination is kept.
+	CarrierTCPSessionPeak atomic.Uint64
 	// CarrierCCBBR1 counts sessions whose downlink controller was switched to BBRv1 because they were granted trm
 	// (TCP-TERM's loss-tolerant controller, downlink_cc.go) or rc (高安全's download, reliable_carriage.go). Descriptive.
 	CarrierCCBBR1 atomic.Uint64
@@ -100,6 +104,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_sendq_codel":           c.CarrierSendqCoDel.Load(),
 		"carrier_tcp_streams":           c.CarrierTCPStreams.Load(),
 		"carrier_tcp_refused":           c.CarrierTCPRefused.Load(),
+		"carrier_tcp_session_peak":      c.CarrierTCPSessionPeak.Load(),
 		"carrier_tcp_dial_failed":       c.CarrierTCPDialFailed.Load(),
 		"carrier_cc_bbr1":               c.CarrierCCBBR1.Load(),
 		"carrier_cc_bbr3":               c.CarrierCCBBR3.Load(),
@@ -141,6 +146,19 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 func (c *RelayCounters) addN(field func(*RelayCounters) *atomic.Uint64, n uint64) {
 	if c != nil && n > 0 {
 		field(c).Add(n)
+	}
+}
+
+// raise lifts a high-water mark to n.
+func (c *RelayCounters) raise(field func(*RelayCounters) *atomic.Uint64, n uint64) {
+	if c == nil {
+		return
+	}
+	for f := field(c); ; {
+		old := f.Load()
+		if n <= old || f.CompareAndSwap(old, n) {
+			return
+		}
 	}
 }
 

@@ -1,0 +1,170 @@
+package cuventransport
+
+import (
+	"encoding/binary"
+	"sync"
+	"testing"
+	"time"
+)
+
+// gatedFECPair is a FEC pair whose a→b direction has a gate: the test moves it between the DATAGRAM lane (the
+// link's loss) and the stream (no loss), as the carrier's writer would.
+type gatedFECPair struct {
+	a, b  *FECSession
+	ab    *fecLink
+	state GatedState
+	mu    sync.Mutex
+	got   map[uint32]bool
+	bad   int
+}
+
+func newGatedFECPair(t *testing.T) *gatedFECPair {
+	p := &gatedFECPair{got: map[uint32]bool{}}
+	p.a, p.b, p.ab, _ = newFECPair(0, 5*time.Millisecond)
+	t.Cleanup(p.a.Close)
+	t.Cleanup(p.b.Close)
+	p.a.SetRepairGate(p.state.Paused)
+	p.ab.got = func(msg []byte) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if len(msg) != 1000 || msg[999] != msg[3] {
+			p.bad++
+			return
+		}
+		p.got[binary.BigEndian.Uint32(msg)] = true
+	}
+	return p
+}
+
+// lane moves the direction to the stream (gated) or to DATAGRAMs with loss.
+func (p *gatedFECPair) lane(gated bool, loss float64) {
+	p.ab.mu.Lock()
+	p.ab.loss = loss
+	if gated {
+		p.ab.loss = 0
+	}
+	p.ab.mu.Unlock()
+	p.state.Set(gated, loss)
+}
+
+// send sends messages from..to-1, every one at interval/each, and returns how many of them had been sent when the
+// first repair of this call was made (-1: none).
+func (p *gatedFECPair) send(t *testing.T, from, to uint32, each int, interval time.Duration) (firstRepair int) {
+	t.Helper()
+	firstRepair = -1
+	before := p.a.counters.RepairsSent.Load()
+	msg := make([]byte, 1000)
+	for i := from; i < to; i++ {
+		binary.BigEndian.PutUint32(msg, i)
+		msg[999] = msg[3]
+		if !p.a.Send(msg) {
+			t.Fatal("refused")
+		}
+		if firstRepair < 0 && p.a.counters.RepairsSent.Load() > before {
+			firstRepair = int(i - from + 1)
+		}
+		if int(i-from)%each == each-1 {
+			time.Sleep(interval)
+		}
+		if i%200 == 0 {
+			p.b.Send([]byte("reverse")) // the reports' ride back
+		}
+	}
+	return firstRepair
+}
+
+func (p *gatedFECPair) missing(from, to uint32) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := from; i < to; i++ {
+		if !p.got[i] {
+			n++
+		}
+	}
+	return n
+}
+
+// TestGatedFECBulk: a bulk sender at 10 % loss. On DATAGRAMs its repairs run; while the gate holds the session on
+// the stream not one repair is made, whatever the level was, and every message arrives; when the gate opens repairs
+// resume at once and recover losses again: the decoder takes the pause as unprotected sources (no hole, nothing
+// corrupt), and the repairs after it cover only what was sent since.
+func TestGatedFECBulk(t *testing.T) {
+	p := newGatedFECPair(t)
+	c := p.a.counters
+	p.lane(false, 0.10)
+	p.send(t, 0, 4000, 4, time.Millisecond)
+	if p.a.Level() == 0 || c.RepairsSent.Load() == 0 {
+		t.Fatal("repairs never started on the DATAGRAM lane")
+	}
+
+	p.lane(true, 0.10)
+	repairs := c.RepairsSent.Load()
+	p.send(t, 4000, 8000, 4, time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // past the forced-burst ticks
+	if got := c.RepairsSent.Load(); got != repairs {
+		t.Fatalf("%d repairs made while gated", got-repairs)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := p.missing(4000, 8000); n != 0 {
+		t.Fatalf("%d of 4000 stream-borne messages missing", n)
+	}
+
+	p.lane(false, 0.10)
+	recovered := p.b.counters.Recovered.Load()
+	first := p.send(t, 8000, 12000, 4, time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
+	missing := p.missing(8000, 12000)
+	t.Logf("after the gate opened: level %d, first repair after %d sources, %d of 4000 missing, recovered %d, bad %d",
+		p.a.Level(), first, missing, p.b.counters.Recovered.Load()-recovered, p.bad)
+	if first < 0 || first > 16 {
+		t.Fatalf("first repair %d sources after the gate opened, want within 16", first)
+	}
+	if p.b.counters.Recovered.Load() == recovered {
+		t.Fatal("nothing recovered after the gate opened")
+	}
+	if missing > 4000/50 { // 10 % lost on the path; under 2 % left
+		t.Fatalf("%d of 4000 missing after the gate opened", missing)
+	}
+	if p.bad != 0 {
+		t.Fatalf("%d corrupt messages delivered", p.bad)
+	}
+}
+
+// TestGatedFECRealTimeAlone: a 2 Mbit/s application-limited flow at 10 % loss. Its session starts on the stream
+// (the gate's start), the meter takes it off (TestGatedMeterAppLimitedStaysOnDatagrams), and from then on it has
+// its loss repair, at once (the level is seeded from the gate's loss, before the peer's reports could raise it)
+// and for as long as it runs.
+func TestGatedFECRealTimeAlone(t *testing.T) {
+	p := newGatedFECPair(t)
+	c := p.a.counters
+	meter, now := NewGatedMeter(), time.Unix(1_700_000_000, 0)
+	p.lane(true, 0)
+	p.send(t, 0, 50, 1, 4*time.Millisecond) // the start, on the stream
+	if c.RepairsSent.Load() != 0 {
+		t.Fatal("repairs on the stream")
+	}
+	if reliable, _ := gatedPath(meter, &now, 2_000_000/8, 0.10, 0, 10*time.Second); reliable {
+		t.Fatal("the meter kept an application-limited flow on the stream")
+	}
+	p.lane(false, 0.10)
+	p.state.Set(false, meter.Loss())
+	if meter.Loss() < 0.05 {
+		t.Fatalf("meter loss %.3f on a 10 %% path", meter.Loss())
+	}
+	first := p.send(t, 50, 300, 1, 4*time.Millisecond) // 250 messages a second, 1 s
+	mid := c.RepairsSent.Load()
+	p.send(t, 300, 550, 1, 4*time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
+	missing := p.missing(50, 550)
+	t.Logf("level %d, first repair after %d sources, repairs %d then %d, %d of 500 missing, bad %d", p.a.Level(), first,
+		mid, c.RepairsSent.Load(), missing, p.bad)
+	if first < 0 || first > 8 {
+		t.Fatalf("first repair %d sources after the flow left the stream, want within 8", first)
+	}
+	if c.RepairsSent.Load() <= mid {
+		t.Fatal("repairs stopped while the flow ran")
+	}
+	if missing > 500/20 || p.bad != 0 { // 10 % lost on the path; under 5 % left at this packet rate
+		t.Fatalf("%d of 500 missing, %d corrupt", missing, p.bad)
+	}
+}

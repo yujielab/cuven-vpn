@@ -22,10 +22,11 @@ import (
 //     stream's reader at once.
 //
 // On the wire nothing moves: the keepalive, ROME_FLOW_ACK and ROME_PING leave at the ticks of the same 250 ms grid
-// as before (TestSuperviseScheduleGolden compares the schedule with the previous loop's, tick for tick). No
+// as before, the jittered pings included (TestSuperviseScheduleGolden compares the schedule with the ticker loop's). No
 // dormancy: the session, its connection and its keepalive stay as they are.
 //
-// Built in; "quiet=off" in the experiment list turns it off (the relay's half is quiet-relay).
+// An experiment, off by default: "quiet" in the experiment list turns it on (the relay's half is quiet-relay).
+// The saving is not measured.
 const (
 	expQuiet       = "quiet"
 	quietSampleMax = 8 * time.Second
@@ -36,7 +37,7 @@ const (
 // wake-up read-out).
 var superviseFires, sampleFires, watchFires atomic.Uint64
 
-// kickSupervise brings a parked supervise back to its ticks: a flow, a UDP payload or a waiting opener. It costs
+// kickSupervise brings a parked supervise back to its ticks: a flow or a UDP payload. It costs
 // one atomic load when supervise is not parked.
 func (s *Session) kickSupervise() {
 	if s.supParked.Load() {

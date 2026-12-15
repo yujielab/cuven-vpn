@@ -256,7 +256,9 @@ func (s *romeSession) resume(rc *romeConn) bool {
 			if oldControl != nil {
 				sent := make(chan struct{})
 				go func() {
-					_ = oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0))
+					if oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0)) == nil {
+						s.srv.replaced.Add(1)
+					}
 					close(sent)
 				}()
 				select {

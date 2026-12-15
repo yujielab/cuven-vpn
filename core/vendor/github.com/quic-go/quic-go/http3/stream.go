@@ -488,6 +488,8 @@ type RequestStream struct {
 	requestedGzip bool
 	isConnect     bool
 	isHead        bool
+
+	deferRequestHeader bool // Cuven: patch 60 (SetDeferRequestHeader)
 }
 
 func newRequestStream(
@@ -669,7 +671,11 @@ func (s *RequestStream) sendRequestHeader(req *http.Request) error {
 	if !isExtendedConnectRequest(req) {
 		s.conn.RejectDatagrams(s.StreamID())
 	}
-	return maybeReplaceError(s.requestWriter.WriteRequestHeader(s.str.datagramStream, req, s.requestedGzip, s.str.StreamID(), s.str.qlogger))
+	var wr io.Writer = s.str.datagramStream
+	if d, ok := s.str.datagramStream.(interface{ WriteDeferred([]byte) (int, error) }); ok && s.deferRequestHeader {
+		wr = deferredWriter{d} // Cuven: patch 60. The HEADERS frame waits for the first data, or QueueDeferred.
+	}
+	return maybeReplaceError(s.requestWriter.WriteRequestHeader(wr, req, s.requestedGzip, s.str.StreamID(), s.str.qlogger))
 }
 
 // sendRequestTrailer sends request trailers to the stream.

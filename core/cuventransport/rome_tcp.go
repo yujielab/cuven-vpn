@@ -149,6 +149,9 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 	}
 	if rc.carrier == romeQ {
 		str := w.(http3.HTTPStreamer).HTTPStream()
+		if fresh {
+			rc.flowCopy(str) // a new flow's start, twice more when armed (core/rome/flowcopy); not a resumed one's
+		}
 		if exp.On(romeCoalesceExp) {
 			str.SetDeferFrameHeaders(true) // coalesce-relay (rome_recover.go; quic-go patch 43)
 		}
@@ -215,6 +218,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 // pipeH3 copies between the destination and the flow's HTTP/3 stream.
 func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, sess *romeSession) {
 	str := w.(http3.HTTPStreamer).HTTPStream()
+	rc.flowCopy(str) // the flow's start, twice more when armed (core/rome/flowcopy)
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {

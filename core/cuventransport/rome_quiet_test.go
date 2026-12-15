@@ -110,11 +110,11 @@ func romeAckSchedule(t *testing.T, before bool) (events []string, fires int) {
 
 // The golden schedule, the relay's half (R21 efficiency-5): with quiet timers the acknowledger writes the same
 // ROME_FLOW_ACK capsules at the same instants as the ticker loop it replaces, through sessions with and without
-// flows and a flow that asks for an acknowledgement at once; quiet-relay=off is the ticker again. A session
+// flows and a flow that asks for an acknowledgement at once; without the experiment it is the ticker. A session
 // without a flow holds no timer.
 func TestRomeAckScheduleGolden(t *testing.T) {
 	t.Cleanup(func() { exp.Set("") })
-	exp.Set("")
+	exp.Set("quiet-relay")
 	want, wantFires := romeAckSchedule(t, true)
 	if len(want) < 6 {
 		t.Fatalf("the script wrote %d acknowledgements: %v", len(want), want)
@@ -137,9 +137,9 @@ func TestRomeAckScheduleGolden(t *testing.T) {
 	t.Logf("one minute, flows open for 15 s: %d acknowledgements at the same instants; timer fires %d before, %d with quiet timers",
 		len(want), wantFires, fires)
 
-	exp.Set("quiet-relay=off")
+	exp.Set("") // the default: the ticker again
 	off, offFires := romeAckSchedule(t, false)
 	if !slices.Equal(off, want) || offFires != wantFires {
-		t.Fatalf("quiet-relay=off: %d fires (the ticker: %d).\nbefore: %v\noff:    %v", offFires, wantFires, want, off)
+		t.Fatalf("the default: %d fires (the ticker: %d).\nbefore: %v\ndefault: %v", offFires, wantFires, want, off)
 	}
 }

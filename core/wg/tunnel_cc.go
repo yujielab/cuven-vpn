@@ -97,6 +97,9 @@ func quicFeatures(cfg Config, cc TunnelCC, base cuventransport.ClientFeatures) c
 		// 高安全's download: rc asked; the carrier sends its own upload as before (https3.go uses the stream only
 		// under the process-wide lab switch), so only the relay's downlink rides the reliable stream.
 		base.Bits = base.Bits.With(cuventransport.NegRC)
+	} else if cfg.ReliableGated {
+		// 智能 (gated.go): rcg, never beside rc; fec, dup and the controllers are asked as configured.
+		base.Bits = base.Bits.With(cuventransport.NegRCG)
 	}
 	switch reliableCarriage.Load() {
 	case reliableOn, reliableForce:

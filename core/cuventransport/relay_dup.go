@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"encoding/binary"
+	"errors"
 	mrand "math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,9 @@ type relayDup struct {
 	epoch     uint64
 	tailEpoch uint64
 }
+
+// errDupGated is a copy not sent because the session's data rides the reliable stream (gated_carriage.go).
+var errDupGated = errors.New("flow-start copy: gated")
 
 func newRelayDup(send func([]byte) error) *relayDup {
 	return &relayDup{send: send, now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
