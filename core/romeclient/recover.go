@@ -619,7 +619,11 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			// It died, or was refused: the timed tries dial as before.
 		}
 		wait := first
-		for range returnTries {
+		// returnTries dials at doubling waits. A wait that ends with nothing to try (the session has flows and no
+		// ticket to resume them with, so T keeps them) is not a try: the session is looked at again at the same
+		// pace, at most every lastWait, for as long as T carries it, and returns once its flows have ended.
+		lastWait := first << (returnTries - 1)
+		for dials := 0; dials < returnTries; {
 			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
@@ -627,10 +631,11 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 				return
 			case <-t.C:
 			}
-			wait *= 2
+			wait = min(wait*2, lastWait)
 			if !s.canResume() {
-				continue // the session has flows and no ticket to resume them with: T keeps them
+				continue
 			}
+			dials++
 			if !s.qSeen.Load() && !proven(proof) && s.qTriedLeft.Add(-1) < 0 {
 				// The only reason to try is an unheard 0-RTT flight (qTried), and that mark's tries are spent. An
 				// unheard flight also marks the network as blocking QUIC, and on one that does block it every T
