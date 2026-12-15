@@ -18,8 +18,10 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/flowcopy"
 	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
@@ -93,6 +95,8 @@ type qCarrier struct {
 	verified chan struct{}
 	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched); nil with sched off.
 	budget *sched.Budget
+	// losses dates the connection's declared losses for the flow-start copies (core/rome/flowcopy).
+	losses flowcopy.Watch
 	// windowCfg is the dial's settings, whose streamWindow the connection's receive windows are checked against
 	// for its whole life (windowAllowed; a kept connection's is re-pointed, race.go windowRef).
 	windowCfg *Config
@@ -262,6 +266,15 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	if err != nil {
 		return nil, err
 	}
+	if q.armFlowCopy(time.Now()) {
+		// The flow's start leaves in at most Copies more packets, each one frame with the stream's first bytes sent
+		// by then: the request, and the flow's first bytes when they follow within the spacing (core/rome/flowcopy;
+		// quic-go patch 38). Before the first write.
+		str.SetRepeat(flowcopy.Below, cuventransport.FlowDupSpacing, flowcopy.Busy)
+		str.SetRepeatCopies(flowcopy.Copies)
+		str.SetRepeatWhole(true)
+		flowcopy.ClientArmed.Add(1)
+	}
 	if err := str.SendRequestHeader(req); err != nil {
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, err
@@ -283,6 +296,20 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		s.rsp <- response{rsp, err}
 	}()
 	return s, nil
+}
+
+// armFlowCopy reports whether a stream opened now sends its start twice: the flowcopy switch, a completed
+// handshake (never a 0-RTT packet) and a loss this connection declared in the last flowcopy.Window, or the lab's
+// flowcopy-always.
+func (q *qCarrier) armFlowCopy(now time.Time) bool {
+	complete := false
+	select {
+	case <-q.conn.HandshakeComplete():
+		complete = true
+	default:
+	}
+	return flowcopy.Arm(exp.On(flowcopy.Client), complete, exp.On(flowcopy.Always), &q.losses,
+		q.conn.ConnectionStats().PacketsLost, now)
 }
 
 type response struct {

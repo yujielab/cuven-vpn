@@ -51,6 +51,16 @@ R20 (SGT 12/15, r18 latency's branch, unit tests only):
   445bc03) and app-next 51e7020 adds the `SetSpeculativeFirstFlight(true)` call that was missing (lead, 12/15;
   neither commit is on 79cf13a6, whose ios/ tree has no such call).
 
+R21 (SGT 12/15, r18 latency's branch, unit and in-process tests only):
+
+- Page load at 300 ms: wg TestPageLoadRoundTrips (-tags sim) bounds a page at 2 RTT + transfer and the relay's
+  stream peak at 49 (`carrier_tcp_session_peak`). In process 1.22–1.62 s at 300 ms; with the old 16 streams
+  2.53–2.75 s, the lab's 2.83 s. Expect a tie with TUIC there, not a lead.
+- The speculative opening's shape is built in (`spec-shape`, wg/flight_slot.go, quic-go patch 60): a staged
+  connection's window raise and CONNECT HEADERS leave with its first bytes, or in the GET-sized datagram, instead of
+  in datagrams of their own. In process the flight after the handshake is `1250, hello`; the classifier has not
+  seen it.
+
 The usage rules and the single final lab run apply as for Rome.
 
 ## Copy bar (12/8, superseded above)
@@ -126,7 +136,9 @@ The plan is RESUME-PLAN.md, in the same folder.
      connections, so both rules need loss across the whole 3 s horizon (one 1.5 s burst is not a signature), and a
      move whose TCP dial fails holds the fast path off on that network (from switchDwell, doubling to 10 min).
    - The client's bb1 request overrides the relay's losstol downlink.
-4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs.
+4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs. 智能's gated reliable carriage (NEG `rcg`, built-in
+   `smart-rcg`, r21-robustness) is unit-tested only: its lossy cells (bulk at 1–10 % loss, and a real-time flow
+   beside a bulk transfer) need an n≥10 run before any gain is claimed.
 
 ## Archived track work
 

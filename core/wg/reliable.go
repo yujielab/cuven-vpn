@@ -82,6 +82,16 @@ type reliableWriter interface {
 	writeReliable(envelope []byte, tag sendq.Tag) bool
 }
 
+// rcUnpadded is the client's half of R21 loss-8 (cuventransport/reliable_unpadded.go): a Data envelope bound for a
+// backlogged reliable stream is sealed without padding. Built in; "rc-unpadded" in CUVEN_LAB_OFF turns it off.
+var rcUnpadded atomic.Bool
+
+// streamBacklogged reports whether a Data envelope sealed now rides a backlogged reliable stream: the carrier is in
+// reliable carriage and its request stream has a packet or more unsent.
+func (s *https3Carrier) streamBacklogged() bool {
+	return s.reliable && s.stream != nil && s.ctx.Err() == nil && cuventransport.StreamBacklogged(s.stream, s.maxEnvelope())
+}
+
 func (s *https3Carrier) writeReliable(envelope []byte, tag sendq.Tag) bool {
 	if !s.reliable || s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false

@@ -24,8 +24,23 @@ import (
 // Honest limit: a generated site is not a real one. It removes the "serves nothing" and "empty 404" tells of a bare
 // install; it does not make a bare IP look like a known website (a domain with the operator's own site does).
 
-// decoySiteMaxSeed bounds the seed; 32 bytes is what the installer writes.
+// decoySiteMaxSeed bounds the seed's entropy; 32 bytes is what the installer writes.
 const decoySiteMaxSeed = 64
+
+// Decoy-site generator versions. The first byte of the seed is the version byte (decoySiteVersionByte): it names
+// the generator so an operator's site is reproducible and a newer default never silently rewrites a deployed one.
+//   - v1 is the DESIGN19 PROBE-2 generator (10 fixed sentence templates; fixed title/opener/404 phrases; a fixed
+//     class="posts"). Kept for reproducibility of installs seeded before v2.
+//   - v2 assembles every sentence, title, heading and 404 line from independent word pools with no fixed multi-word
+//     run, and carries no fleet-wide class, so no 4-word phrase, markup class/id or 404 sentence recurs across the
+//     fleet (decoy_site_v2_test.go measures this over 10k seeds). New installs seed v2.
+//
+// A legacy seed file (32 bytes, no version byte) is read as v1 by loadDecoySite, which prepends decoySiteV1 in
+// memory without rewriting the file, so the deployed site and its page dates stay put.
+const (
+	decoySiteV1 = 1
+	decoySiteV2 = 2
+)
 
 // GeneratedSite is a decoy website generated from a seed: its files, and the body of its 404 page.
 type GeneratedSite struct {
@@ -33,19 +48,26 @@ type GeneratedSite struct {
 	NotFound []byte
 }
 
-// GenerateDecoySite builds the site for seed. built is the site's newest modification time (the installer's seed
-// file time); the files' times spread back from it. The same seed and time always give the same site.
+// GenerateDecoySite builds the site for seed. seed[0] is the version byte (decoySiteV1/decoySiteV2) and seed[1:] is
+// the entropy. built is the site's newest modification time (the installer's seed file time); the files' times
+// spread back from it. The same seed and time always give the same site.
 func GenerateDecoySite(seed []byte, built time.Time) (*GeneratedSite, error) {
-	if len(seed) < 16 || len(seed) > decoySiteMaxSeed {
-		return nil, fmt.Errorf("decoy site seed must be 16 to %d bytes", decoySiteMaxSeed)
+	if len(seed) < 1+16 || len(seed) > 1+decoySiteMaxSeed {
+		return nil, fmt.Errorf("decoy site seed must be a version byte and %d to %d entropy bytes", 16, decoySiteMaxSeed)
 	}
+	version, entropy := int(seed[0]), seed[1:]
 	var key [32]byte
-	copy(key[:], seed)
-	for i := 32; i < len(seed); i++ {
-		key[i%32] ^= seed[i]
+	copy(key[:], entropy)
+	for i := 32; i < len(entropy); i++ {
+		key[i%32] ^= entropy[i]
 	}
 	g := &siteGen{r: rand.New(rand.NewChaCha8(key)), files: fstest.MapFS{}, built: built.Truncate(time.Second)}
-	g.build()
+	switch version {
+	case decoySiteV1:
+		g.buildV1()
+	default: // v2 is the current default; an unknown future version falls forward to the newest generator.
+		g.buildV2()
+	}
 	return &GeneratedSite{FS: g.files, NotFound: g.notFound}, nil
 }
 
@@ -161,7 +183,7 @@ func (g *siteGen) colour(lightness int) string {
 	return fmt.Sprintf("hsl(%d, %d%%, %d%%)", g.r.IntN(360), g.between(10, 60), lightness)
 }
 
-func (g *siteGen) build() {
+func (g *siteGen) buildV1() {
 	topics := siteTopics[g.r.IntN(len(siteTopics))]
 	first, last := g.pick(siteFirstNames), g.pick(siteLastNames)
 	g.owner = first + " " + last

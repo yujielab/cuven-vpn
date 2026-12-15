@@ -262,6 +262,9 @@ func (t *tcpTerm) route(packet []byte) bool {
 		return false
 	}
 	if flow == nil {
+		if syn {
+			t.wakeForFlow() // term_activity.go: a new connection ends a hibernation
+		}
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
 			t.mu.Unlock()
@@ -380,12 +383,25 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
 		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
-	err = stream.SendRequestHeader((&http.Request{
-		Method: http.MethodConnect,
-		Host:   address,
-		URL:    &url.URL{Host: address},
-		Header: header,
-	}).WithContext(ctx))
+	send := func() error {
+		return stream.SendRequestHeader((&http.Request{
+			Method: http.MethodConnect,
+			Host:   address,
+			URL:    &url.URL{Host: address},
+			Header: header,
+		}).WithContext(ctx))
+	}
+	// A speculative stream opened before the flight's second datagram has left waits for it (flight_slot.go): its
+	// HEADERS are queued, and they and its window raise leave with the device's first bytes or in the GET's slot.
+	var slot *flightSlot
+	waiting := false
+	if spec != nil && specShape.Load() {
+		slot = spec.slot
+		waiting, err = slot.open(stream, tcpTermEarlyWindow.Load(), send)
+	}
+	if !waiting {
+		err = send()
+	}
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -394,12 +410,16 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; built in)
 	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
-		if tcpTermEarlyWindow.Load() {
+		if tcpTermEarlyWindow.Load() && !waiting { // a waiting stream's raise is the slot's to issue
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		if waiting {
+			conn.first = slot.take
+		}
 		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		if spec != nil && !spec.track(stream) {
 			// Refused between the check and the open: the flow is reset like the other speculative ones.
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -445,6 +465,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
@@ -560,10 +581,16 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// first, when set, runs once before the first write: a stream waiting for the flight's slot takes it
+	// (flight_slot.go).
+	first     func()
+	firstOnce sync.Once
 	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
 	sent func()
 	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
 	active func()
+	// inner, when set, is told of payload read or written (term_activity.go: the tunnel is not idle).
+	inner func()
 }
 
 func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
@@ -586,6 +613,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
 	}
+	if n > 0 && c.inner != nil {
+		c.inner()
+	}
 	return n, err
 }
 
@@ -595,6 +625,12 @@ func (c *termConn) Write(b []byte) (int, error) {
 	}
 	if c.active != nil {
 		c.active() // throttle_fast.go
+	}
+	if len(b) > 0 && c.inner != nil {
+		c.inner()
+	}
+	if c.first != nil {
+		c.firstOnce.Do(c.first)
 	}
 	return c.stream.Write(b)
 }

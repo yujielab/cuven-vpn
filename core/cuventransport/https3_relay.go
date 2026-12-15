@@ -1460,6 +1460,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}()
 		}
 	}
+	// Gated reliable carriage (gated_carriage.go): the writer gates the download; no controller changes.
+	carrier.gated.Store(granted.bits.Has(NegRCG))
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
 		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
@@ -1581,6 +1583,11 @@ type h3EnvelopeConn struct {
 	reliable atomic.Bool
 	// ordered: the session runs LOSSY-1 with ordered release (granted NegOrd; fec_order.go).
 	ordered atomic.Bool
+	// gated: the session was granted rcg (gated_carriage.go): data envelopes ride the stream while the download is
+	// lossy and backlogged.
+	gated atomic.Bool
+	// gateState is the writer's lane now, for the session's loss repair and flow-start copies (GatedState).
+	gateState GatedState
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
 	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
@@ -1708,15 +1715,28 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	if lossy != nil {
 		lossStats = ConnLossStats(c.conn)
 	}
+	var gate *GatedMeter // rcg (gated_carriage.go); nil: not granted
+	var gateStats func() GatedStats
+	if c.gated.Load() && c.conn != nil {
+		gate, gateStats = NewGatedMeter(), ConnGatedStats(c.conn, c.queue.DataQueued)
+	}
 	for {
 		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
+		gatedNow := false
+		if gate != nil {
+			if !cover {
+				gate.Note(len(envelope))
+			}
+			gatedNow = gate.Reliable(time.Now(), gateStats)
+			c.gateState.Set(gatedNow, gate.Loss())
+		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
 			rtt := c.conn.ConnectionStats().SmoothedRTT
-			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() {
+			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() || gatedNow {
 				rtt *= time.Duration(ReliableAQMScale()) // the inner round trip behind loss recovery (reliable_carriage.go)
 			}
 			c.queue.SetRTT(rtt)
@@ -1727,7 +1747,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
 		}
 		switch {
-		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
+		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || gatedNow || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
 			// P6 (reliable_carriage.go): cover a data envelope of its size would ride the stream as rides it too;
 			// without room it is dropped, never sent another way.
 			if rs, ok := any(c.stream).(ReliableStream); ok {
@@ -1744,6 +1764,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			} else {
 				_ = SendConnectUDP(c.writer, envelope)
 			}
+		case gatedNow: // rcg: every data envelope while the session is lossy and backlogged (gated_carriage.go)
+			_, _ = SendConnectUDPCapsule(c.writer, envelope) // best effort, as the lossy capsule lane: over the backlog bound it is dropped
 		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
 			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:
