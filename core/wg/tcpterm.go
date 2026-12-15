@@ -262,6 +262,9 @@ func (t *tcpTerm) route(packet []byte) bool {
 		return false
 	}
 	if flow == nil {
+		if syn {
+			t.wakeForFlow() // term_activity.go: a new connection ends a hibernation
+		}
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
 			t.mu.Unlock()
@@ -400,6 +403,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		if spec != nil && !spec.track(stream) {
 			// Refused between the check and the open: the flow is reset like the other speculative ones.
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -445,6 +449,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
+		conn.inner = t.innerActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
@@ -564,6 +569,8 @@ type termConn struct {
 	sent func()
 	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
 	active func()
+	// inner, when set, is told of payload read or written (term_activity.go: the tunnel is not idle).
+	inner func()
 }
 
 func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
@@ -586,6 +593,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
 	}
+	if n > 0 && c.inner != nil {
+		c.inner()
+	}
 	return n, err
 }
 
@@ -595,6 +605,9 @@ func (c *termConn) Write(b []byte) (int, error) {
 	}
 	if c.active != nil {
 		c.active() // throttle_fast.go
+	}
+	if len(b) > 0 && c.inner != nil {
+		c.inner()
 	}
 	return c.stream.Write(b)
 }
