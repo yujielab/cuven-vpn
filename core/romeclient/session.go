@@ -66,6 +66,7 @@ type Session struct {
 	qProofMu          sync.Mutex
 	qProof            chan struct{} // closed once QUIC is shown to work on this network while T carries the session
 	qSpare            *spareQ       // the race's losing Q connection, kept for returnToQ (cold-keep-q); under qProofMu
+	qGen              uint64        // the path's generation, a new one at every path change; under qProofMu
 	returned          *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
@@ -205,6 +206,12 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	a := &attachment{s: s}
 	cfg := s.cfg
 	cfg.streamWindow = a.streamWindow
+	// What this dial's race reports later about QUIC (race.go, settleQUIC) counts only while the path it ran on
+	// is the session's: a path change within the grace must not let the old network's Q prove, or be kept for,
+	// the new one.
+	gen := s.quicGen()
+	cfg.quicProven = func() { s.proveQUICOn(gen) }
+	cfg.keepQUIC = func(c Carrier, rebind func(limit func() (uint64, bool))) bool { return s.keepQUICOn(gen, c, rebind) }
 	if only != 0 { // this carrier alone
 		cfg.Order = []CarrierKind{only}
 	}
