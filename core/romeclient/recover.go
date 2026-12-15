@@ -543,12 +543,16 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 				return
 			}
 		}
-		if sp := s.takeSpare(); sp != nil {
+		if sp := s.takeSpare(); sp != nil && !s.canResume() {
+			_ = sp.c.Close() // nothing to resume the session's flows with: the timed tries look again later
+		} else if sp != nil {
 			// The race's own Q connection (cold-keep-q): the session moves onto it now.
 			trying.Store(true)
 			next, err := s.attachSpare(ctx, sp)
 			trying.Store(false)
-			if err == nil {
+			if err == nil && !s.movable(next) {
+				next.kill()
+			} else if err == nil {
 				if ctx.Err() != nil {
 					next.kill()
 					return
@@ -571,10 +575,17 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			case <-t.C:
 			}
 			wait *= 2
+			if !s.canResume() {
+				continue // the session has flows and no ticket to resume them with: T keeps them
+			}
 			trying.Store(true)
 			next, err := s.attachOnly(ctx, CarrierQ)
 			trying.Store(false)
 			if err != nil {
+				continue
+			}
+			if !s.movable(next) {
+				next.kill() // a new session on Q would reset the flows T carries
 				continue
 			}
 			if ctx.Err() != nil { // supervise returned meanwhile: run attaches as usual
@@ -607,6 +618,35 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 		<-exited
 	}
 }
+
+// The return to Q moves a session whose carrier T works: it must not cost the session its flows. A Q attachment
+// takes the session over only when the server resumed the session on it (its flows then resume, spec §8.2) or the
+// session has nothing a new session would reset. Without a ticket nothing can be resumed (高安全模式 keeps none):
+// a session with flows is then not even tried.
+
+// hasFlows reports whether the session carries flows (TCP, or UDP sent lately).
+func (s *Session) hasFlows() bool {
+	s.mu.Lock()
+	n := len(s.flows)
+	s.mu.Unlock()
+	return n > 0 || s.active()
+}
+
+// canResume reports whether a return try is worth making: the session has no flows to lose, or a ticket to resume
+// them with (taken and put back: the try takes it again).
+func (s *Session) canResume() bool {
+	if !s.hasFlows() {
+		return true
+	}
+	t, _, ok := s.tickets.Take()
+	if ok && t != nil {
+		s.tickets.Put(*t)
+	}
+	return ok && t != nil
+}
+
+// movable reports whether next may take the session over from T.
+func (s *Session) movable(next *attachment) bool { return next.resumed || !s.hasFlows() }
 
 // takeReturned is the Q attachment returnToQ left for run, if any.
 func (s *Session) takeReturned() *attachment {

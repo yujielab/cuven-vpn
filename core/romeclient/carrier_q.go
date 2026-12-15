@@ -97,6 +97,9 @@ type qCarrier struct {
 	budget *sched.Budget
 	// losses dates the connection's declared losses for the flow-start copies (core/rome/flowcopy).
 	losses flowcopy.Watch
+	// windowCfg is the dial's settings, whose streamWindow the connection's receive windows are checked against
+	// for its whole life (windowAllowed; a kept connection's is re-pointed, race.go windowRef).
+	windowCfg *Config
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -171,7 +174,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		h3.RememberedSettings = early.Settings
 	}
 	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
-		verified: verified}
+		verified: verified, windowCfg: cfg}
 	if exp.On(sched.Switch) {
 		q.budget = sched.NewBudget()
 	}
