@@ -521,6 +521,31 @@ verify_release() {
 
 # END SHARED HELPERS
 
+# auto_extra_address prints one usable global address of this host to advertise as a relay alternate (备用服务器地址,
+# IP-block by default): a global IPv6 distinct from the primary if there is one, else a second global IPv4. It
+# prints nothing (returns 1) when the host has no usable second address, so the caller degrades to none. $1 is the
+# primary --host, which is never chosen. Loopback, link-local, ULA and other non-global scopes are excluded by
+# `scope global`; dialable_ip drops anything a client cannot reach.
+auto_extra_address() {
+    local primary=${1,,} family line fields addr
+    # Only auto-provision when the primary is itself a global address of this host, so the address we pick is
+    # genuinely a SECOND address and not the host's only one behind a NAT or a resolved name. Operators whose
+    # --host is not a local address use --extra-address by hand.
+    host_has_address "$primary" || return 1
+    for family in -6 -4; do
+        while IFS= read -r line; do
+            read -r -a fields <<<"$line"
+            [[ ${#fields[@]} -ge 4 ]] || continue
+            addr=${fields[3]%/*}
+            [[ ${addr,,} != "$primary" ]] || continue
+            valid_ip "$addr" && dialable_ip "$addr" || continue
+            printf '%s\n' "$addr"
+            return 0
+        done < <(ip -o "$family" addr show scope global 2>/dev/null || true)
+    done
+    return 1
+}
+
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
 # relay's -hop-prefix accepts. It mirrors flags_hop.go's parseHopPrefix, a little
 # stricter: global unicast in 2000::/3 (which leaves out ULA, link-local, NAT64,
@@ -654,8 +679,13 @@ Options:
                     connect, never written into codes. Unlike --exit-address
                     these may be on other hosts (a second relay sharing the
                     keys and certificate), so they are not checked against
-                    this server
-  --no-extra-address  drop the stored extra addresses
+                    this server. With neither this nor --no-extra-address, and
+                    when --host is a global address of this host, the installer
+                    auto-detects one usable second address (a global IPv6, else
+                    a second global IPv4) and advertises it — IP-block failover
+                    by default; it degrades to none when the host has only one
+  --no-extra-address  advertise no alternates (opt out of auto-detection) and
+                    drop any stored list
   --pq-psk          let clients rotate their WireGuard pre-shared key with
                     ML-KEM-768 (后量子前向安全; on by default for a new
                     installation, an existing one keeps its setting; it
@@ -1234,6 +1264,16 @@ resolve_options() {
             [[ ${extra,,} != "${OPT_HOST:-$S_HOST}" ]] ||
                 die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
+    elif [[ -z $EXTRA_ADDRESS ]] && ((OPT_NO_EXTRA_ADDRESS == 0)); then
+        # IP-block by default: with no stored or given alternate, advertise a usable second address of this host
+        # (a global IPv6, else a second global IPv4). The relay sends it inside the tunnel; it never enters a code.
+        # Degrades cleanly to none when the host has only one global address. --no-extra-address opts out.
+        EXTRA_ADDRESS=$(auto_extra_address "${OPT_HOST:-$S_HOST}" || true)
+        if [[ -n $EXTRA_ADDRESS ]] && ! valid_extra_addresses "$EXTRA_ADDRESS"; then
+            EXTRA_ADDRESS=''
+        fi
+        [[ -z $EXTRA_ADDRESS ]] ||
+            log "备用服务器地址: advertising this host's second address $EXTRA_ADDRESS as a relay alternate (--no-extra-address to disable)"
     fi
     DEFAULT_SITE=$S_DEFAULT_SITE
     ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
