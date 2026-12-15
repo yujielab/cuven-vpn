@@ -26,7 +26,8 @@ type idleState struct {
 	sent      atomic.Int64 // Outer envelopes sent while idle (IdlePacketsSent).
 	sleptAt   atomic.Int64 // Unix nanoseconds of the latest Sleep.
 	wake      atomic.Pointer[chan struct{}]
-	lastSent  atomic.Int64 // Unix nanoseconds of the latest inner packet this client sent (the storm guard's).
+	beat      atomic.Pointer[chan struct{}] // closed at the next keepalive sent (beatChan), nil while nobody waits
+	lastSent  atomic.Int64                  // Unix nanoseconds of the latest inner packet this client sent (the storm guard's).
 	// wakes counts Wakes that ended a Sleep; wakeRedials the wake redials the supervisor performed (REL-B).
 	wakes, wakeRedials atomic.Int64
 	// wakePending: a wake redial found no usable path, and the next usable network runs it. It belongs to that wake
@@ -157,6 +158,47 @@ func (m *carrierManager) waitInner(done <-chan struct{}) bool {
 		case <-done:
 			return false
 		}
+	}
+}
+
+// waitInnerOrBeat is waitInner that also returns at the tunnel's next keepalive (inner false, ok true): work that
+// must not hold a timer on an idle tunnel but has something to refresh while it stays up does it then, in the wake
+// the keepalive already costs (careful resume's memory, careful_resume.go).
+func (m *carrierManager) waitInnerOrBeat(done <-chan struct{}) (inner, ok bool) {
+	s := &m.idle
+	for {
+		wake, beat := *s.wake.Load(), s.beatChan()
+		if !s.idle(time.Now()) {
+			return true, true
+		}
+		select {
+		case <-wake:
+		case <-beat:
+			return false, true
+		case <-done:
+			return false, false
+		}
+	}
+}
+
+// beatChan returns a channel closed when the tunnel next sends a WireGuard keepalive.
+func (s *idleState) beatChan() <-chan struct{} {
+	for {
+		if ch := s.beat.Load(); ch != nil {
+			return *ch
+		}
+		ch := make(chan struct{})
+		if s.beat.CompareAndSwap(nil, &ch) {
+			return ch
+		}
+	}
+}
+
+// noteBeat records a keepalive sent: whoever waits on beatChan wakes. Nothing waits on an active tunnel, and then
+// it costs one atomic load.
+func (s *idleState) noteBeat() {
+	if old := s.beat.Load(); old != nil && s.beat.CompareAndSwap(old, nil) {
+		close(*old)
 	}
 }
 

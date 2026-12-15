@@ -728,6 +728,9 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
 	censusSend(censusEnvelope(kind, payload))
+	if kind == cuventransport.Data && isWireGuardKeepalive(payload) {
+		m.idle.noteBeat() // idle.go: what refreshes with the keepalive
+	}
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()

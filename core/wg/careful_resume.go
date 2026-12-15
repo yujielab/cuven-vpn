@@ -117,6 +117,9 @@ type carrierResume struct {
 	// idle and wait, when set, park the sampler while the tunnel is idle (https3Options.innerIdle, innerWait).
 	idle func() bool
 	wait func(done <-chan struct{}) bool
+	// park, when set, replaces wait: it also returns at each keepalive the idle tunnel sends (inner false), and the
+	// parked sampler takes one sample then, so a carrier that still delivers keeps its memory fresh.
+	park func(done <-chan struct{}) (inner, ok bool)
 }
 
 func newCarrierResume(endpoint netip.AddrPort, network string) *carrierResume {
@@ -181,39 +184,70 @@ var idleSampler atomic.Bool
 // resumeSampleFires counts the client samplers' timer fires in this process (tests; an idle tunnel adds none).
 var resumeSampleFires atomic.Uint64
 
+// resumeStats is what the sampler reads of its connection.
+type resumeStats struct {
+	received uint64
+	cwnd     uint64
+	rtt      time.Duration
+}
+
 // sample runs while the carrier lives: it remembers the largest recent window of a delivering connection.
 func (r *carrierResume) sample(done <-chan struct{}, conn *quic.Conn) {
 	if r == nil || conn == nil {
 		return
 	}
 	crash.Go("wg/careful_resume sample", func() {
-		var received uint64
-		var best resumeSample
-		// While the tunnel is idle the sampler holds no timer (R21 mobile-10): an idle carrier's samples were
-		// never kept, and the tick woke the phone 3600 times an hour.
-		o := idletick.Options{Fires: &resumeSampleFires}
-		if idleSampler.Load() {
-			o.Idle, o.Wait = r.idle, r.wait
-		}
-		idletick.Run(done, resumeSampleEvery, o, func(now time.Time) bool {
-			if !CarefulResume() {
-				return false
-			}
+		r.run(done, func() resumeStats {
 			st := conn.ConnectionStats()
-			// Something came back from the relay (its ACKs ride with it): the path works, so the window is
-			// not an outage's.
-			delivering := st.BytesReceived > received
-			received = st.BytesReceived
-			if !delivering || st.SmoothedRTT <= 0 {
-				return delivering
-			}
-			if now.Sub(best.at) > resumeHold || st.CongestionWindow >= best.cwnd {
-				best = resumeSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
-			}
-			if best.cwnd > resumeMinWindow {
-				resumeMem.put(r.key(), resumeSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
-			}
-			return true
+			return resumeStats{received: st.BytesReceived, cwnd: uint64(st.CongestionWindow), rtt: st.SmoothedRTT}
 		})
 	})
+}
+
+// run is the sampler over stats until done closes.
+//
+// While the tunnel is idle it holds no timer (R21 mobile-10): the tick woke the phone 3600 times an hour. It still
+// samples once at each keepalive the idle tunnel sends, in that keepalive's wake: before R21 the ticks of an idle
+// carrier that still heard from the relay kept its entry's time fresh, and without them an entry would expire
+// resumeTTL after the last inner packet, so a carrier replaced after a long quiet spell on the same network would
+// start from the initial window.
+func (r *carrierResume) run(done <-chan struct{}, stats func() resumeStats) {
+	var received uint64
+	var best resumeSample
+	tick := func(now time.Time) bool {
+		if !CarefulResume() {
+			return false
+		}
+		st := stats()
+		// Something came back from the relay (its ACKs ride with it): the path works, so the window is
+		// not an outage's.
+		delivering := st.received > received
+		received = st.received
+		if !delivering || st.rtt <= 0 {
+			return delivering
+		}
+		if now.Sub(best.at) > resumeHold || st.cwnd >= best.cwnd {
+			best = resumeSample{cwnd: st.cwnd, rtt: st.rtt, at: now}
+		}
+		if best.cwnd > resumeMinWindow {
+			resumeMem.put(r.key(), resumeSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
+		}
+		return true
+	}
+	o := idletick.Options{Fires: &resumeSampleFires}
+	if idleSampler.Load() {
+		o.Idle, o.Wait = r.idle, r.wait
+		if r.park != nil {
+			o.Wait = func(done <-chan struct{}) bool {
+				for {
+					inner, ok := r.park(done)
+					if !ok || inner {
+						return ok
+					}
+					tick(time.Now()) // a keepalive left: one sample in its wake
+				}
+			}
+		}
+	}
+	idletick.Run(done, resumeSampleEvery, o, tick)
 }
