@@ -9,6 +9,8 @@
 # scrub window plus one scrub period, and then requires the peer's latest handshake and transfer counters to be
 # zero. It restores the server's previous setting on exit. It judges the kernel's WireGuard state only; it measures
 # (and prints) the journal lines about the helper's instances; conntrack and the resolver are not judged here (on the runner the client is 127.0.0.1, which they hold anyway).
+# The host-wide conntrack timeout is a separate operator opt-in (cuven-install.sh --conntrack-timeout,
+# net.netfilter.nf_conntrack_tcp_timeout_established = 7440); it is off here and not exercised by this check.
 set -euo pipefail
 
 WG_TEST=${1:?usage: residue.sh WG_TEST}

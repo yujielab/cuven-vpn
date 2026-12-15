@@ -25,6 +25,7 @@ type sparsePipe struct {
 	dropSource  map[int]bool // by the count of sources, from 0
 	nextSource  bool         // the next SeqData is a source the test is sending (not a bare report)
 	sources     int
+	sourceBytes int
 	repairs     int
 	repairBytes int
 	hash        interface{ Write([]byte) (int, error) }
@@ -83,6 +84,11 @@ func (p *sparsePipe) NoteFEC(int)                         {}
 // the sources in drop lost on the way, and returns how late each dropped source was delivered (against when it
 // would have arrived) and the sender's pipe.
 func sparseRun(t *testing.T, sparse bool, loss float64, n, size int, gap time.Duration, drop ...int) (late map[int]time.Duration, ab *sparsePipe) {
+	return sparseRunSizes(t, sparse, loss, n, func(int) int { return size }, gap, drop...)
+}
+
+// sparseRunSizes is sparseRun with packet i of sizeOf(i) bytes.
+func sparseRunSizes(t *testing.T, sparse bool, loss float64, n int, sizeOf func(int) int, gap time.Duration, drop ...int) (late map[int]time.Duration, ab *sparsePipe) {
 	late = map[int]time.Duration{}
 	synctest.Test(t, func(t *testing.T) {
 		const delay = 40 * time.Millisecond
@@ -111,11 +117,13 @@ func sparseRun(t *testing.T, sparse bool, loss float64, n, size int, gap time.Du
 			mu.Unlock()
 		}
 		ba.deliver = func([]byte) {}
-		msg := make([]byte, size)
+		buf := make([]byte, 1400)
 		for i := range n {
+			msg := buf[:sizeOf(i)]
 			binary.BigEndian.PutUint32(msg, uint32(i))
 			ab.mu.Lock()
 			ab.nextSource = true
+			ab.sourceBytes += len(msg)
 			ab.mu.Unlock()
 			if !a.Send(msg) {
 				t.Errorf("packet %d was not sent through the session", i)
@@ -192,8 +200,48 @@ func TestFECSparseRateCap(t *testing.T) {
 	if on.repairs <= off.repairs {
 		t.Fatal("sparse repair added nothing to a slow flow")
 	}
-	if limit := 4.0 + float64(sparseBurst)*8/seconds/1e6 + 0.05; total > limit || extra > limit {
+	limit := 4.0 + float64(sparseBurst)*8/seconds/1e6 + 0.05
+	if total > limit || extra > limit {
 		t.Fatalf("repairs %.2f Mbit/s (%.2f more than without), over the 4 Mbit/s cap", total, extra)
+	}
+
+	// Mixed sizes. A repair is as long as the longest source in the window, so a small packet's repair can be a
+	// large one: the budgets are charged with what was sent, not with the source's size.
+	// 1300 and 100 bytes alternating, 600 packets a second (3.4 Mbit/s of data): every repair is 1300 bytes long.
+	alternating := func(i int) int {
+		if i%2 == 0 {
+			return 1300
+		}
+		return 100
+	}
+	_, off = sparseRunSizes(t, false, 0.10, n, alternating, gap)
+	_, on = sparseRunSizes(t, true, 0.10, n, alternating, gap)
+	total = float64(on.repairBytes) * 8 / seconds / 1e6
+	added := float64(on.repairBytes-off.repairBytes) * 8 / seconds / 1e6
+	t.Logf("1300/100 B alternating: repairs %.2f Mbit/s with sparse repair (%.2f without), data %.2f Mbit/s",
+		total, float64(off.repairBytes)*8/seconds/1e6, float64(on.sourceBytes)*8/seconds/1e6)
+	if added > limit {
+		t.Fatalf("1300/100 B alternating: sparse repair added %.2f Mbit/s of repairs, over the 4 Mbit/s cap", added)
+	}
+	// 60-byte packets with a 1300-byte one every 32nd, 250 packets a second: without the ratio's budget every small
+	// packet would be followed by a 1300-byte repair, 13 times the data.
+	mostlySmall := func(i int) int {
+		if i%32 == 0 {
+			return 1300
+		}
+		return 60
+	}
+	const m = 2500
+	_, off = sparseRunSizes(t, false, 0.10, m, mostlySmall, 4*time.Millisecond)
+	_, on = sparseRunSizes(t, true, 0.10, m, mostlySmall, 4*time.Millisecond)
+	ratio := float64(on.repairBytes-off.repairBytes) / float64(on.sourceBytes+on.sources*SeqDataHeader)
+	t.Logf("60 B with a 1300 B packet every 32nd: sparse repair added %.2f bytes of repair per byte of data (%d repairs, %d without)",
+		ratio, on.repairs, off.repairs)
+	if ratio > sparseRatio+0.1 {
+		t.Fatalf("sparse repair added %.2f bytes per byte of data, over the %.2f bound", ratio, sparseRatio)
+	}
+	if on.repairs <= off.repairs {
+		t.Fatal("sparse repair added nothing to the mixed flow")
 	}
 }
 

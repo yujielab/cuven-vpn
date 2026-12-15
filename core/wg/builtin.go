@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
@@ -24,19 +25,24 @@ const LabOffEnv = "CUVEN_LAB_OFF"
 
 // builtinSwitches are the built-in defaults by their lab name.
 var builtinSwitches = map[string]*atomic.Bool{
-	"browser-opening": &browserOpening, // the browser-template opening (browser_opening.go)
-	"browser-flight":  &browserFlight,  // the browser flight; the relay's half is -browser-answer
-	"speculative":     &tcpTermSpeculative,
-	"early-window":    &tcpTermEarlyWindow, // TCP-TERM's stream window raised with the CONNECT request (tcpterm.go)
-	"stall-tcp-leg":   &stallTCPLeg,        // 封锁快速切换 (outage_recover.go)
-	"fast-stall":      &fastStall,
-	"term-watch":      &termWatch,
-	"throttle-arm":    &throttleStreamArm, // TCP-TERM streams arm throttle rule R1's windows (throttle_fast.go)
-	"throttle-fast":   &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
-	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
-	"idle-keepers":    &idleKeepers,
-	"idle-sampler":    &idleSampler,  // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
-	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
+	"browser-opening":    &browserOpening, // the browser-template opening (browser_opening.go)
+	"browser-flight":     &browserFlight,  // the browser flight; the relay's half is -browser-answer
+	"speculative":        &tcpTermSpeculative,
+	"early-window":       &tcpTermEarlyWindow, // TCP-TERM's stream window raised with the CONNECT request (tcpterm.go)
+	"stall-tcp-leg":      &stallTCPLeg,        // 封锁快速切换 (outage_recover.go)
+	"fast-stall":         &fastStall,
+	"term-watch":         &termWatch,
+	"throttle-arm":       &throttleStreamArm, // TCP-TERM streams arm throttle rule R1's windows (throttle_fast.go)
+	"throttle-fast":      &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
+	"gap-hold":           &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
+	"idle-keepers":       &idleKeepers,
+	"idle-sampler":       &idleSampler,       // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
+	"smart-rcg":          &smartRCG,          // 智能's gated reliable carriage, NEG rcg (gated.go)
+	"ordered-retransmit": &orderedRetransmit, // lost stream data resent lowest offset first (outage_recover.go, quic-go patch 48)
+	"spec-shape":         &specShape,         // a speculative stream waits for the flight's second datagram (flight_slot.go)
+	"lossbook":           &lossBookOn,        // the loss-tolerant senders' loss book (internal/cc/losstol lossbook.go)
+	"stall-yield":        &stallYield,        // a stall yields to a network change, bounded (carriers_yield.go)
+	"probe-heard":        &probeOnHeard,      // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
 
 // SolccBuiltin is the carrier controllers' built-in setting (docs/research/SOLOMON-CC.md, cclab n=3: bloated RPM
@@ -54,6 +60,8 @@ const SolccBuiltin = "drain+drainmax=2+confirm+ltmax=40+ltpolice+ltfast"
 func init() {
 	off := os.Getenv(LabOffEnv)
 	applyBuiltins(off)
+	applyOrderedRetransmit() // the fork's process-wide switch follows the built-in
+	applyLossBook()          // and losstol's, before any controller is built
 	// CUVEN_R18_SOLCC, when set, still decides (the lab's arms); "solcc" in CUVEN_LAB_OFF leaves shipped BBRv1.
 	if os.Getenv("CUVEN_R18_SOLCC") == "" && !BuiltinOff("solcc") {
 		o := solcc.Parse(SolccBuiltin, "")
@@ -83,3 +91,11 @@ func BuiltinOff(name string) bool {
 	}
 	return false
 }
+
+// lossBookOn is the built-in "lossbook" (R21): the loss-tolerant senders this process builds for Cuven Solomon
+// refund spurious losses and do not learn an outage as random loss (losstol's lossbook.go). Unit-tested only, so
+// CUVEN_LAB_OFF=lossbook gives the learning before it back. The relay's half is -solomon-lossbook.
+var lossBookOn atomic.Bool
+
+// applyLossBook hands the built-in to losstol, which reads it when a controller is built.
+func applyLossBook() { losstol.SetLossBook(lossBookOn.Load()) }

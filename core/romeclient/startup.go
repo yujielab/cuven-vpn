@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
@@ -80,27 +81,22 @@ func startUplinkResume(conn *quic.Conn, addr netip.AddrPort, settled <-chan stru
 }
 
 func sampleUplink(conn *quic.Conn, addr netip.AddrPort) {
-	tick := time.NewTicker(uplinkResumeEvery)
-	defer tick.Stop()
 	var sent uint64
 	var best uplinkSample
-	for {
-		select {
-		case <-conn.Context().Done():
-			return
-		case now := <-tick.C:
-			st := conn.ConnectionStats()
-			sending := st.BytesSent > sent+uplinkResumeMinCwnd // more than ACKs and control went out
-			sent = st.BytesSent
-			if !sending || st.SmoothedRTT <= 0 {
-				continue
-			}
-			if now.Sub(best.at) > uplinkResumeHold || st.CongestionWindow >= best.cwnd {
-				best = uplinkSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
-			}
-			if best.cwnd > uplinkResumeMinCwnd {
-				putUplink(addr, uplinkSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
-			}
+	// Quiet timers (quiet.go): the period doubles while nothing is sent, up to quietSampleMax.
+	idletick.Run(conn.Context().Done(), uplinkResumeEvery, quietBackoff(quietSampleMax, &sampleFires), func(now time.Time) bool {
+		st := conn.ConnectionStats()
+		sending := st.BytesSent > sent+uplinkResumeMinCwnd // more than ACKs and control went out
+		sent = st.BytesSent
+		if !sending || st.SmoothedRTT <= 0 {
+			return sending
 		}
-	}
+		if now.Sub(best.at) > uplinkResumeHold || st.CongestionWindow >= best.cwnd {
+			best = uplinkSample{cwnd: st.CongestionWindow, rtt: st.SmoothedRTT, at: now}
+		}
+		if best.cwnd > uplinkResumeMinCwnd {
+			putUplink(addr, uplinkSample{cwnd: best.cwnd, rtt: best.rtt, at: now})
+		}
+		return true
+	})
 }

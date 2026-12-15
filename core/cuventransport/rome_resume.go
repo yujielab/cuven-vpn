@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/rome/sched"
@@ -782,15 +783,29 @@ func (s *romeSession) requestAck() {
 }
 
 // acknowledge sends the session's ROME_FLOW_ACK capsules: every 250 ms, and when a flow asks.
+//
+// Its clock is the 250 ms grid of the ticker it had (idletick.Grid). With quiet timers (rome_quiet.go) a session
+// without a TCP flow holds no timer: there is nothing to acknowledge until one opens, and the first flow brings
+// back the grid's next tick, so an acknowledgement leaves when the ticker would have sent it.
 func (s *romeSession) acknowledge(done <-chan struct{}) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	grid := idletick.NewGrid(romeAckTick, &romeAckFires)
+	defer grid.Stop()
+	quiet := exp.On(expQuietRelay)
+	parked := false
 	for {
 		select {
 		case <-done:
 			return
-		case <-ticker.C:
+		case <-grid.C():
+			grid.Fired()
+			grid.Next()
 		case <-s.ackNow:
+		case <-s.ackFlows:
+			if parked {
+				parked = false
+				grid.Next()
+			}
+			continue
 		}
 		s.mu.Lock()
 		flows := make([]*romeTCPFlow, 0, len(s.tcp))
@@ -808,6 +823,14 @@ func (s *romeSession) acknowledge(done <-chan struct{}) {
 			if c := s.controlStream(); c == nil || c.send(rome.AppendFlowAcks(nil, acks)) != nil {
 				return
 			}
+		}
+		switch {
+		case quiet && len(flows) == 0 && !parked:
+			parked = true
+			grid.Park()
+		case parked && len(flows) > 0:
+			parked = false
+			grid.Next()
 		}
 	}
 }

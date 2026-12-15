@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/internal/rometest"
+	"github.com/yujielab/cuven-vpn/core/romeclient"
 	"golang.zx2c4.com/wireguard/device"
 )
 
@@ -147,6 +149,8 @@ func (p *idleTap) window(from, to time.Time, tail time.Duration) (up, down, wake
 //	wg                bare wireguard-go, no persistent keepalive (the WireGuard app's default)
 //	wg-ka25           bare wireguard-go, persistent keepalive 25 s (the value its documentation suggests behind NAT)
 //	hysteria2         the hysteria binary (CUVEN_HYSTERIA_BIN), defaults (keepAlivePeriod 10 s)
+//	rome              Cuven Rome, carrier Q only (in-process relay and the product client, rometest + romeclient),
+//	                  so its idle wake-ups are priced beside Solomon's and the rivals'
 //
 //	cd core && CUVEN_PERF=1 go test ./wg -run '^TestIdleWakesLab$' -count=1 -v -timeout 40m
 func TestIdleWakesLab(t *testing.T) {
@@ -156,7 +160,7 @@ func TestIdleWakesLab(t *testing.T) {
 		measure = time.Duration(v) * time.Second
 	}
 	const settle = 20 * time.Second
-	arms := []string{"solomon-off", "solomon-balanced", "wg", "wg-ka25", "hysteria2", "solomon-keepers", "solomon-hibernate"}
+	arms := []string{"solomon-off", "solomon-balanced", "wg", "wg-ka25", "hysteria2", "rome", "solomon-keepers", "solomon-hibernate"}
 	if v := os.Getenv("CUVEN_IDLE_ARMS"); v != "" {
 		arms = strings.Split(v, ",")
 	}
@@ -296,6 +300,20 @@ func startIdleArm(t *testing.T, ctx context.Context, arm string) *idleTap {
 			}
 			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 			time.Sleep(500 * time.Millisecond)
+		}
+		return tap
+	case "rome":
+		// Cuven Rome, carrier Q only: an in-process Rome relay (rometest) and the product client (romeclient) with
+		// the idle tap on the UDP path between them, so the tap counts the session's idle datagrams. Carrier T is
+		// TCP and would bypass the UDP tap, so the order is carrier Q alone.
+		r := rometest.Start(t, rometest.Options{})
+		tap := startIdleTap(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), r.Port))
+		link := r.NewUser(t, "")
+		link.Port = tap.addr.Port()
+		s := romeclient.New(romeclient.Config{Link: link, Order: []romeclient.CarrierKind{romeclient.CarrierQ}})
+		t.Cleanup(func() { _ = s.Close() })
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("rome: %v", err)
 		}
 		return tap
 	}

@@ -15,7 +15,11 @@ package losstol
 //     went away for seconds shows no queue, so the queue test alone took its dropped window for random loss. The
 //     rounds are cut by time or by bytes delivered, not by the outage, so the round before and the round after
 //     hold part of its loss diluted under the bound: the round before is unlearned (undo), the round after skipped.
+//
+// Config.NoLossBook turns both rules off (off): nothing is recorded, so nothing is refunded, a probe timeout is
+// not noted, and a round is learned whenever the caller's own tests allow it, as before R21.
 type lossBook struct {
+	off  bool
 	log  [lossLog]lostEntry
 	next int
 	// prev is the last finished round: its count, and if it was learned the floor before and after that step and
@@ -45,6 +49,9 @@ type lostEntry struct {
 
 // lost records a packet counted as lost in round.
 func (k *lossBook) lost(pn int64, bytes, round int, probe bool) {
+	if k.off {
+		return
+	}
 	k.log[k.next] = lostEntry{pn: pn, bytes: int32(bytes), round: int32(round), probe: probe, used: true}
 	k.next = (k.next + 1) % lossLog
 }
@@ -66,6 +73,9 @@ func (k *lossBook) acked() { k.ptoRun = 0 }
 
 // pto notes a probe timeout; the second in a row marks this round and the next as an outage's.
 func (k *lossBook) pto() {
+	if k.off {
+		return
+	}
 	if k.ptoRun++; k.ptoRun >= 2 {
 		k.outage = 2
 	}
@@ -75,6 +85,12 @@ func (k *lossBook) pto() {
 // It reports whether to learn the round, and whether to take the previous round's learning back first (undo: the
 // caller sets its floor to prev.before).
 func (k *lossBook) judge(acked, lost int, eligible bool, maxLoss float64) (loss float64, learn, undo bool) {
+	if k.off {
+		if eligible && acked+lost > 0 {
+			return float64(max(lost, 0)) / float64(acked+lost), true, false
+		}
+		return 0, false, false
+	}
 	if acked+lost > 0 && float64(max(lost, 0)) > 2*maxLoss*float64(acked+lost) {
 		k.outage = max(k.outage, 2) // this round and the next
 	}

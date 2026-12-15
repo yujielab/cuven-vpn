@@ -99,6 +99,8 @@ type https3Options struct {
 	// when done closes). nil: the sampler never parks.
 	innerIdle func() bool
 	innerWait func(done <-chan struct{}) bool
+	// innerPark, when set, is innerWait that also returns at each keepalive the tunnel sends (inner false).
+	innerPark func(done <-chan struct{}) (inner, ok bool)
 	// ackDecimation is quic-go patch 28 for this carrier (Config.QUICAckDecimation or SetQUICAckDecimation).
 	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
@@ -163,6 +165,9 @@ type https3Pending struct {
 	resume *carrierResume
 	// flightHold: the browser flight's hold is armed on this connection (patch 55; browser_opening.go).
 	flightHold bool
+	// slot is the browser flight's second datagram once the flight was released (flight_slot.go); nil before, and
+	// without the browser flight.
+	slot *flightSlot
 }
 
 // dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
@@ -372,6 +377,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if CarefulResume() {
 		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
 		resume.idle, resume.wait = opts.innerIdle, opts.innerWait
+		resume.park = opts.innerPark
 		resume.configure(quicConfig)
 	}
 	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
@@ -589,7 +595,11 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		// no round trip.
 		select {
 		case <-connection.ReleaseFlight(nil):
-			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(connection) })
+			// The flight's second datagram is a slot a speculative stream may take (flight_slot.go); with none
+			// waiting it is the GET-sized PING as before.
+			p.slot = newFlightSlot(connection)
+			slot := p.slot
+			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(slot) })
 		case <-ctx.Done():
 		case <-connection.Context().Done():
 			// Security review L7: a connection that dies during the hold never sends its flight, so the release

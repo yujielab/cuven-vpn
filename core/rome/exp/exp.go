@@ -39,9 +39,14 @@ var builtin = map[string]string{
 	"cc-rttconfirm": "",
 	"cc-drain":      "",
 	"cc-lt-police":  "",
-	"cc-resume":     "",
-	// Recovery after an outage. recover-probe and recover-probe-relay are held: a fixed 200 ms probe series into
-	// an outage is a tell (docs/research/solomon-reconnect.md, "The tell").
+	// The loss-tolerant sender's loss book (R21, internal/cc/losstol lossbook.go): a spurious loss is refunded and
+	// an outage's rounds are not learned as random loss. Unit tests only, no lab row; cc-lossbook=off is the
+	// learning before it.
+	"cc-lossbook": "",
+	"cc-resume":   "",
+	// Recovery after an outage. probe-heard (R21, both ends; quic-go patch 58): the first packet heard while probe
+	// timeouts run is answered with one probe at once; the timer stays quic-go's. Unit tests only, no lab row.
+	"probe-heard":      "",
 	"recover-keep":     "",
 	"recover-fresh":    "",
 	"recover-retry":    "",
@@ -50,6 +55,9 @@ var builtin = map[string]string{
 	// A cold start that carrier T won goes back to Q too once QUIC is shown to work, and the race's head start
 	// covers one lost Initial (romeclient, R21). Unit tests with fake dialers only; no lab row.
 	"cold-return-q": "",
+	// The race's losing Q connection is kept for that return instead of closed and dialed again (romeclient, R21):
+	// no second QUIC handshake. Unit tests with fake dialers only; no lab row.
+	"cold-keep-q": "",
 	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
 	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
 	"ackdec":      "",
@@ -58,7 +66,12 @@ var builtin = map[string]string{
 	// udpfec's sparse real-time repair (R21; cuventransport/fec_sparse.go, both ends): on a lossy path every
 	// source of a slow flow (at most 600 packets a second) is followed by one repair, at most 4 Mbit/s of them.
 	// Synthetic-clock unit tests only; no lab row.
-	"udpfec-sparse":   "",
+	"udpfec-sparse": "",
+	// Tail repair (R21, both ends; cuventransport/rome_tailrepair.go, quic-go patch 40): on a path where the
+	// loss-tolerant sender has learned random loss, a flight's last packet is sent once more, within a budget of
+	// min(2 × the learned loss, 20 %) of the bytes; nothing on a clean path or under a policer hold. Unit tests
+	// only; no lab row.
+	"tail-repair":     "",
 	"coalesce":        "",
 	"coalesce-relay":  "",
 	"ack-every":       "256",

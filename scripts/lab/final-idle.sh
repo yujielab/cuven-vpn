@@ -17,6 +17,7 @@
 #   hibernate  Solomon HTTPS/3 with 闲置时休眠 (exp:idle-hibernate; wg.EnableHibernation): its window starts once the
 #              tunnel has hibernated (45 s)
 #   hysteria2  the pinned hysteria binary (scripts/lab/build-rivals.sh), defaults (keepAlivePeriod 10 s)
+#   rome       Cuven Rome, carrier Q only (in-process relay and the product client), its idle wake-ups beside the rest
 #   wg, wg-ka25  bare wireguard-go without persistent keepalive, and with 25 s
 # Each repetition is its own process (the switches are process-wide); the N repetitions run side by side, since an
 # idle tunnel uses almost no CPU. The summary gives each arm's mean and its range over the N repetitions.
@@ -31,7 +32,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 N=${IDLE_N:-3}
 SECONDS_WINDOW=${IDLE_SECONDS:-600}
 HYSTERIA=${CUVEN_HYSTERIA_BIN:-${FIELDLAB_BIN:-$HOME/.cache/cuven-fieldlab/bin}/hysteria}
-ARMS=solomon-balanced,solomon-off,wg,wg-ka25,hysteria2,solomon-keepers,solomon-hibernate
+ARMS=solomon-balanced,solomon-off,wg,wg-ka25,hysteria2,rome,solomon-keepers,solomon-hibernate
 
 check() {
 	local ok=0
@@ -80,7 +81,7 @@ check)
 	[ $failed = 0 ] || exit 1
 	# The test's table rows: | arm | client datagrams/h | relay datagrams/h | wake events/h | radio-on % |
 	awk -v n="$N" -v commit="$(cat "$out/COMMIT")" -v window="$SECONDS_WINDOW" -v md="$out/final-idle.md" -v js="$out/final-idle.json" '
-		/^ *\| (solomon|wg|hysteria)/ {
+		/^ *\| (solomon|wg|hysteria|rome)/ {
 			split($0, f, "|")
 			arm = f[2]; gsub(/ /, "", arm)
 			w = f[5] + 0; c = f[3] + 0; r = f[4] + 0; radio = f[6] + 0
