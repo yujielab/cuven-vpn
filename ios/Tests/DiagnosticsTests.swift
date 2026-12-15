@@ -791,7 +791,7 @@ final class DiagnosticsTests: XCTestCase {
         let document = DiagnosticsDocument.make(f)
         XCTAssertEqual(document.verdict, .reSignedConnected)
         XCTAssertEqual(document.verdict.rule, 9)
-        XCTAssertEqual(document.verdict.line, "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；连接详情、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。")
+        XCTAssertEqual(document.verdict.line, "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；统计、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。")
         XCTAssertEqual(row(document, 2, "ping")?.value, "经统计中转")
         XCTAssertEqual(row(document, 2, "ping")?.mark, .pass)
         XCTAssertEqual(row(document, 2, ProviderMessageKind.stats.title)?.value, "经统计中转")

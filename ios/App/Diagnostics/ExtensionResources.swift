@@ -38,7 +38,7 @@ struct ExtensionResources: Equatable, Sendable {
         switch reading {
         case .notConnected: "连接后显示"
         case .noFigures: "隧道扩展没有报告内存数据"
-        case .unreadable(_, let refused): refused ? "打开「连接详情」后可见" : "暂时读不到隧道扩展的数据"
+        case .unreadable(_, let refused): refused ? "签名不允许直接读取" : "暂时读不到隧道扩展的数据"
         case .figures(let memory): Self.withinCeilings(memory) ? "内存在预算内" : "内存超出预算"
         }
     }
@@ -51,11 +51,11 @@ struct ExtensionResources: Equatable, Sendable {
         case .noFigures:
             return "正在运行的隧道扩展早于此版本：断开后重新连接一次"
         case .unreadable(let failure, let refused):
-            return refused ? "签名不允许应用直接与隧道扩展通信；「连接详情」经统计中转读到数据后，这里显示最近一次的数值" : failure.reason
+            return refused ? "签名不允许应用直接与隧道扩展通信；统计中转读到数据后，这里显示最近一次的数值" : failure.reason
         case .figures:
             guard let readAt else { return "" }
             let time = readAt.formatted(date: .omitted, time: .standard)
-            return source == .monitor ? "读取于 \(time) · 来自「连接详情」最近一次读到的数据" : "读取于 \(time)"
+            return source == .monitor ? "读取于 \(time) · 来自统计中转最近一次读到的数据" : "读取于 \(time)"
         }
     }
 

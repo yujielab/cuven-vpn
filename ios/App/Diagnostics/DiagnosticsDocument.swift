@@ -490,7 +490,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
     private static func reSignedRevisionRow(_ key: String, running: UInt64?, current: UInt64) -> Row {
         if current == 0 { return Row(key: key, value: "未设置") }
         guard let running else {
-            return Row(key: key, value: "—", footnote: "打开「连接详情」后经统计中转确认")
+            return Row(key: key, value: "—", footnote: "经统计中转确认")
         }
         if running >= current { return Row(key: key, value: "已确认（经统计中转）", mark: .pass) }
         return Row(key: key, value: "重新连接后生效", mark: .warn, footnote: "重签名模式下，改动在重新连接后生效")
@@ -678,7 +678,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
             let full = facts.running?.mirror == "v2"
             rows.append(Row(key: "配置来源", value: "隧道从钥匙串读取了配置（重签名兼容）", mark: .warn,
                             footnote: full || facts.running == nil
-                                ? "iOS 交给隧道的 VPN 配置缺少应用保存的内容；连接详情、当前协议和通知确认经统计中转，例外规则在重新连接后生效"
+                                ? "iOS 交给隧道的 VPN 配置缺少应用保存的内容；统计、当前协议和通知确认经统计中转，例外规则在重新连接后生效"
                                 : "这次连接读取的是旧版副本，没有统计中转密钥和例外规则；重新连接一次后可用"))
         }
         if facts.corePanic == nil, let record = facts.lastStop,
@@ -724,7 +724,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
             rows = [Row(key: "统计中转密钥", value: "已配置", mark: .pass)]
         }
         guard !tally.unused else {
-            rows.append(Row(key: "统计中转", value: "本次运行未使用", footnote: "「连接详情」收不到隧道扩展的回复时使用"))
+            rows.append(Row(key: "统计中转", value: "本次运行未使用", footnote: "统计请求收不到隧道扩展的回复时使用"))
             return rows
         }
         var requests = "写入 \(tally.requestsWritten)"
