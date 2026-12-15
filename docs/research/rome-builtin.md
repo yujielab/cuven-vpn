@@ -87,6 +87,26 @@ Checked against rome-goodput.md §3, solomon-reconnect.md ("The tell"), ROME-v1'
   Turbo's fixed rate. An observer sees it only by dropping packets itself, which is active probing. HY2-brutal goes
   further.
 
+Carrier, recovery and FEC tells (R20/R21), each recorded and priced in the loss3 arm of final-tell.sh:
+- **back-to-Q after a T win (recover.go, GOAWAY 3):** when carrier T wins the race Rome keeps trying carrier Q in
+  the background; a try that succeeds sends ROME_GOAWAY reason 3 on T and the session returns to Q. An on-path
+  observer sees the TCP carrier carry a session, then a GOAWAY and close, with a QUIC carrier to the same relay
+  taking over within one QUIC handshake — a TCP→QUIC handover correlated in time. Browsers do not hand a session
+  from H2/TCP to H3/QUIC this way, so it is a behavioral tell; it fires only after T wins, which is itself the
+  uncommon case (Q usually wins the race).
+- **sparse udpfec repair (lossy real-time flows only):** on a slow real-time flow the repair datagram follows each
+  source datagram by about 0.4 ms. The envelope is inside the QUIC datagram and sized like the data (already listed),
+  but the fixed ~0.4 ms source→repair spacing is a timing/pairing signature an observer can see once loss appears.
+  No spacing and no repair on a clean path (the loss gate).
+- **flow-start copies on carrier Q (recent loss only):** with flow duplication, a new flow's opening is followed by
+  1–2 packets near the flow's own size 8–15 ms later, and only when the path saw loss in the last 30 s. The copies'
+  near-size, short-delay burst at flow start is a tell, gated on recent loss so a clean path shows none; it is the
+  Rome carrier-Q form of Solomon's LOSSY-E duplication and no worse than it.
+- **reactive probe on Rome (Solomon's residual):** recover-probe probes a silent path while the session has demand.
+  Rome jitters the ping gaps uniformly in [0.5, 1.5] s instead of a fixed cadence, which answers the open issue that
+  Solomon's probe ceiling "is not even jittered"; it is still a probe series into an outage (a tell), but its
+  interval no longer has a fixed period for an observer to lock onto.
+
 ## The app's Rome page
 
 What a user must decide: 高安全模式 only (it trades 0-RTT, resume tickets and plain DNS for a slower connect).
