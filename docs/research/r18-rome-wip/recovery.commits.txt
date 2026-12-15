@@ -1,0 +1,3 @@
+9f292943 Rome recovery experiments, all off by default (WIP): recover-probe, recover-keep, recover-fresh, recover-retry, recover-redial on the client; recover-probe-relay, recover-swift-relay on the relay
+8969fb4c rometest: the recovery lab (build tag recoverylab), the reconnect and blackout cells in one process over a kernel path
+df86f8db quic-go patch 36: a ceiling on the PTO probe interval while the application has demand, and a probe at once for the first packet heard

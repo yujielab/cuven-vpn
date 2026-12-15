@@ -46,7 +46,7 @@ struct ServerSummaryCard: View {
         .buttonStyle(PageCardButtonStyle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text("当前服务器，\(name)，\(ServerLine.summary(server, preference: preference))"))
-        .accessibilityHint("打开服务器列表")
+        .accessibilityHint("查看服务器详情")
     }
 
     private var preference: TransportPreference {
@@ -56,11 +56,10 @@ struct ServerSummaryCard: View {
 
 /// The texts of a server row.
 enum ServerLine {
-    /// 「Cuven Solomon · 自动」 for the HTTPS/3 carrier (with the 传输方式), else the protocol title
-    /// (「Cuven Solomon · UDP（旧版）」, 「Hysteria 2」).
+    /// The protocol in use for a 2-in-1 code, where 设置 › 协议 chooses it; otherwise a plain
+    /// 「当前服务器」 (APP.md copy rules: no protocol names on 主屏幕 where nothing is chosen).
     static func summary(_ server: ServerDetails, preference: TransportPreference) -> String {
-        guard server.transport == .cuvenWG, server.https3 else { return server.protocolTitle }
-        return "\(server.transport.title) · \(preference.title)"
+        server.hasBothProtocols ? server.transport.title : "当前服务器"
     }
 
     /// The tag a server row carries, in the former server cards' words: 待保存 for a scanned

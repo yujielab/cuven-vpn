@@ -47,12 +47,10 @@ const adminOps = "recover, code-add, code-show, code-open, code-close, code-revo
 type serverFlags struct {
 	host, serverName, pin, romeLinkFile string
 	port                                int
-	altHosts                            stringList
 }
 
 func (f *serverFlags) register(flags *flag.FlagSet) {
 	flags.StringVar(&f.host, "host", "", "the relay's numeric IP address")
-	flags.Var(&f.altHosts, "alt-host", "an additional numeric relay address for multi-address failover, embedded as \"ha\" (repeatable, at most two)")
 	flags.IntVar(&f.port, "port", 443, "the relay's port")
 	flags.StringVar(&f.serverName, "sni", "", "the certificate's DNS name")
 	flags.StringVar(&f.pin, "pin", "", "the certificate's SHA-256 pin")
@@ -64,7 +62,7 @@ func (f *serverFlags) register(flags *flag.FlagSet) {
 // link (one line, at most rome.MaxLinkLength bytes). The payload encoder
 // validates the link.
 func (f *serverFlags) server() (store.Server, error) {
-	s := store.Server{Host: f.host, HostAlternates: f.altHosts, Port: f.port, ServerName: f.serverName, Pin: f.pin}
+	s := store.Server{Host: f.host, Port: f.port, ServerName: f.serverName, Pin: f.pin}
 	if f.romeLinkFile == "" {
 		return s, nil
 	}

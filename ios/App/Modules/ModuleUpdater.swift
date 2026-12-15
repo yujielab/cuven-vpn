@@ -4,7 +4,7 @@ import Observation
 /// 诊断与安全 › 模型 (SPEC11 §3.5): checks for module updates, downloads and evaluates a version,
 /// activates or rolls it back, and hands the active modules to the tunnel extension.
 ///
-/// - The network is used only when the user taps 「检查更新」 or 「下载并评测」: no background or
+/// - The network is used only when the user taps 「检查更新」, 「更新」 or 「下载并评测」: no background or
 ///   automatic check. The files come from `ModuleSource` (the core's single base URL) over an
 ///   ephemeral session; while the VPN is connected the requests go through the tunnel.
 /// - Only signed data is downloaded (weights, lists, parameters), never code. The core verifies
@@ -127,6 +127,26 @@ final class ModuleUpdater {
     /// The fixed security components.
     var fixedComponents: [ModuleEntry] { modules.filter { $0.kind == .fixed } }
 
+    /// Cuven Sulfur's row, when the core has one.
+    var sulfur: ModuleEntry? { modules.first { $0.id == ModuleEntry.sulfurID } }
+
+    /// The newer Sulfur version the last check offered, or a downloaded one that waits.
+    var sulfurOffered: Int64? {
+        updates[ModuleEntry.sulfurID]?.version ?? comparisons[ModuleEntry.sulfurID]?.candidate?.version
+    }
+
+    /// The other modules 模型 still shows under Sulfur's card: only those with something to do (an
+    /// update, a decision, a problem, or a downloaded version to restore). The modules Sulfur
+    /// replaces never show; their history stays in 版本记录.
+    var modulesNeedingAttention: [ModuleEntry] {
+        guard let sulfur else { return replaceable }
+        return replaceable.filter { m in
+            m.id != sulfur.id && !sulfur.supersedes.contains(m.id) && m.supersededBy.isEmpty &&
+                (updates[m.id] != nil || comparisons[m.id] != nil || failures[m.id] != nil ||
+                    m.isOnDownloadedVersion || m.status == .fallback)
+        }
+    }
+
     /// Staged candidates still waiting for a decision (the 模型 count in the segmented control).
     var pendingCount: Int { comparisons.count }
 
@@ -233,22 +253,72 @@ final class ModuleUpdater {
 
     // MARK: Download and evaluate
 
+    /// What 「下载并评测」 came to.
+    enum DownloadOutcome: Equatable, Sendable {
+        /// Nothing ran (busy, or no update to fetch).
+        case skipped
+        /// The package could not be fetched; nothing was judged.
+        case unavailable
+        /// The core refused the package (signature, hash, format, bounds or proofs).
+        case refused
+        /// Downloaded, verified and evaluated (the comparison may still block it).
+        case evaluated
+    }
+
+    /// The one line Cuven Sulfur's card shows when a new version did not pass (owner's brief).
+    nonisolated static let updateNotPassed = "新版本未通过检测，继续使用当前版本"
+
+    /// 「更新」 (Cuven Sulfur's card): one tap downloads the newest version, has the core check its
+    /// signature and hash and re-run its proofs, evaluates it against the version in use on the
+    /// device, and enables it only when all of that passes. Otherwise the version in use stays and
+    /// the card says 「新版本未通过检测，继续使用当前版本」. Nothing leaves the device but the
+    /// package request 「检查更新」 already makes.
+    func update(_ id: String) async {
+        guard activities[id] == nil else { return }
+        if updates[id] != nil {
+            switch await downloadAndEvaluate(id) {
+            case .skipped, .unavailable:
+                return
+            case .refused:
+                failures[id] = Self.updateNotPassed
+                return
+            case .evaluated:
+                break
+            }
+        }
+        guard let comparison = comparisons[id], let candidate = comparison.candidate else {
+            // The evaluation itself failed: the version in use stays.
+            if failures[id] != nil { failures[id] = Self.updateNotPassed }
+            return
+        }
+        guard comparison.canActivate else {
+            dismiss(id)
+            failures[id] = Self.updateNotPassed
+            return
+        }
+        await activate(id)
+        if failures[id] != nil, modules.first(where: { $0.id == id })?.activeVersion != candidate.version {
+            failures[id] = Self.updateNotPassed
+        }
+    }
+
     /// 「下载并评测」: fetches the newest version of `id`, has the core verify and store it, and
     /// evaluates it against the version in use.
-    func downloadAndEvaluate(_ id: String) async {
-        guard activities[id] == nil, let update = updates[id] else { return }
+    @discardableResult
+    func downloadAndEvaluate(_ id: String) async -> DownloadOutcome {
+        guard activities[id] == nil, let update = updates[id] else { return .skipped }
         failures[id] = nil
         // Already downloaded and verified (the user said 「暂不」 before): evaluate it again.
         if isStaged(id, version: update.version) {
             dismissed.remove(key(id, update.version))
             await evaluate(id, version: update.version, title: update.title)
-            return
+            return .evaluated
         }
         guard let source, let index = verifiedIndex,
               let file = ModuleSource.packageFile(id: id, version: update.version, inIndex: index),
               let url = source.packageURL(file: file) else {
             failures[id] = "更新索引中没有这个版本"
-            return
+            return .unavailable
         }
         activities[id] = .downloading
         // Never more than the signed size (the core checks it exactly) or the package cap.
@@ -259,7 +329,7 @@ final class ModuleUpdater {
         } catch {
             activities[id] = nil
             failures[id] = (error as? ModuleFetchError ?? .unreachable).message
-            return
+            return .unavailable
         }
         activities[id] = .evaluating
         let core = core
@@ -277,12 +347,13 @@ final class ModuleUpdater {
             activities[id] = nil
             failures[id] = staged.localizedDescription
             await refresh()
-            return
+            return .refused
         }
         dismissed.remove(key(id, version))
         activities[id] = nil
         await evaluate(id, version: version, title: update.title)
         await refresh()
+        return .evaluated
     }
 
     private func evaluate(_ id: String, version: Int64, title: String) async {

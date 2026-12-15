@@ -1,0 +1,141 @@
+// Package exp holds Cuven Rome's switches. A switch is either built in (on by default, see builtin) or an experiment
+// (R18 research prototype, off unless it is named). The relay names them with -rome-exp, the app's core with
+// mobile.SetRomeExperiments, both as a comma-separated list; a name may carry a value (name=value). Unknown names
+// are kept and ignored, so an old build takes a newer list.
+//
+// Kill-switches, for the lab only: "name=off" turns a built-in switch off, and "builtin=off" turns every built-in
+// switch off (the protocol as it was before they were built in). The app never names either.
+//
+// The set is process-wide and read at the points where a session, a connection or a flow is set up: change it
+// before the session starts.
+package exp
+
+import (
+	"strings"
+	"sync/atomic"
+)
+
+// Off is the value that turns a built-in switch off; AllBuiltin=Off turns them all off.
+const (
+	Off        = "off"
+	AllBuiltin = "builtin"
+)
+
+// builtin holds the switches built into the protocol and their default values. Each one helped on paired evidence,
+// hurt no other cell, adds no tell and works with old clients and old relays both ways (docs/research/
+// rome-builtin.md has the verdicts). Both ends read the same table: a relay switch is named *-relay, a client switch
+// is read only by romeclient, and a name both read applies to both.
+var builtin = map[string]string{
+	// Connect: flows follow the session request before its 200, and ride the 0-RTT flight within the replay-safe
+	// subset (the CONNECT and a TLS ClientHello); the relay itself keeps a 0-RTT flight to that subset.
+	"pipeline":    "",
+	"early-flows": "",
+	"early-gate":  "",
+	// Carrier T's send queue outside congestion control (TCP_NOTSENT_LOWAT).
+	"t-lowat": "",
+	// Congestion control: losstol both ways (the relay's -rome-quic-cc default, the client's up-cc), its queue and
+	// policer guards, and careful resume of the remembered window.
+	"up-cc":         "losstol",
+	"cc-rttconfirm": "",
+	"cc-drain":      "",
+	"cc-lt-police":  "",
+	"cc-resume":     "",
+	// Recovery after an outage. recover-probe and recover-probe-relay are held: a fixed 200 ms probe series into
+	// an outage is a tell (docs/research/solomon-reconnect.md, "The tell").
+	"recover-keep":     "",
+	"recover-fresh":    "",
+	"recover-retry":    "",
+	"recover-redial":   "",
+	"recover-return-q": "",
+	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
+	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
+	"ackdec":          "",
+	"ackdec-loss":     "",
+	"udpfec":          "",
+	"coalesce":        "",
+	"coalesce-relay":  "",
+	"ack-every":       "256",
+	"ack-every-relay": "192",
+	// The relay's CPU (rome-cpu, rome-relaycost) and the client's receive window (max download).
+	"readahead-relay":  "",
+	"inline-relay":     "",
+	"sendinline-relay": "",
+	"bulkread-relay":   "",
+	// The relay process's GC target (rome-cpu2): GOGC 50, process-wide; Cuven Solomon's relay cost was measured
+	// with it and is unchanged (rome-builtin.md).
+	"gc-relay": "50",
+	"rwin":     "6144",
+	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
+	// its packets settle on one datagram each (internal/pmtufit; relay and client).
+	"fit": "",
+	// Flow scheduling on carrier Q, both ends (core/rome/sched): a flow's first bytes leave ahead of bulk, with a
+	// credit that keeps the bulk class's share. Inside the encryption: packets, sizes and pacing are unchanged.
+	// An exception to this table's criterion: built in on the owner's R20 order with in-process emulation as its
+	// only evidence (rometest TestRomeSchedShortFlowAheadOfBulk); no paired lab row exists yet.
+	"sched": "",
+}
+
+var current atomic.Pointer[map[string]string]
+
+// Set replaces the named switches with the comma-separated list csv ("" names none: every built-in switch on, every
+// experiment off).
+func Set(csv string) {
+	m := make(map[string]string)
+	for _, item := range strings.Split(csv, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(item, "=")
+		m[strings.TrimSpace(name)] = strings.TrimSpace(value)
+	}
+	current.Store(&m)
+}
+
+// On reports whether the switch name is on.
+func On(name string) bool {
+	_, ok := Value(name)
+	return ok
+}
+
+// Value returns the switch's value ("" when it has none) and whether it is on: named without "=off", or built in
+// and not turned off.
+func Value(name string) (string, bool) {
+	var named map[string]string
+	if m := current.Load(); m != nil {
+		named = *m
+	}
+	if v, ok := named[name]; ok {
+		if v == Off {
+			return "", false
+		}
+		return v, true
+	}
+	v, ok := builtin[name]
+	if !ok || named[AllBuiltin] == Off {
+		return "", false
+	}
+	return v, true
+}
+
+// Builtin reports whether name is built in (on by default).
+func Builtin(name string) bool {
+	_, ok := builtin[name]
+	return ok
+}
+
+// String is the named set as Set takes it, in no particular order (built-in switches only when named).
+func String() string {
+	m := current.Load()
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	for k, v := range *m {
+		if v != "" {
+			k += "=" + v
+		}
+		parts = append(parts, k)
+	}
+	return strings.Join(parts, ",")
+}

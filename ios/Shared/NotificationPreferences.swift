@@ -320,14 +320,14 @@ enum StatusNoticeCopy {
 
     static func reconnecting(afterConnect: Bool) -> StatusNotice {
         afterConnect
-            ? notice(.reconnecting, "连接正在恢复", "连接中断，正在自动重新连接。恢复之前流量会被拦截，不会绕过加密连接发出。",
+            ? notice(.reconnecting, "连接正在恢复", "正在自动重新连接。期间流量暂停，不会漏出。",
                      .active, sound: false, relevance: 0.6)
-            : notice(.reconnecting, "正在连接", "暂时连不上服务器，正在继续尝试。连上之前流量会被拦截。",
+            : notice(.reconnecting, "正在连接", "暂时连不上服务器，正在重试。连上前流量暂停，不会漏出。",
                      .active, sound: false, relevance: 0.6)
     }
 
     static func blocking() -> StatusNotice {
-        notice(.blocking, "断网保护正在拦截流量", "连接仍未恢复。为防止流量绕过加密连接，应用暂时无法联网，正在继续自动重试。",
+        notice(.blocking, "流量已暂停", "连接仍未恢复，正在重试。期间无法上网，流量不会漏出。",
                .active, sound: true, relevance: 1.0)
     }
 
@@ -339,7 +339,7 @@ enum StatusNoticeCopy {
 
     /// Another VPN or iOS Settings disabled or removed the configuration.
     static func replaced() -> StatusNotice {
-        notice(.unexpectedStop, "保护已停止", "另一个配置或系统设置结束了连接，流量现在直接发出，不经过加密连接。",
+        notice(.unexpectedStop, "保护已停止", "另一个配置或 iOS 设置断开了连接。流量现在不受保护。",
                .urgent, sound: true, relevance: 0.9, repeatKey: "unexpectedStop.replaced", interval: 1800)
     }
 
@@ -347,12 +347,12 @@ enum StatusNoticeCopy {
         alwaysOn
             ? notice(.unexpectedStop, "连接已被系统断开", "始终开启会让系统自动重新连接。长时间未恢复时，请打开应用查看。",
                      .passive, sound: false, relevance: 0.9, repeatKey: "unexpectedStop.system", interval: 1800)
-            : notice(.unexpectedStop, "连接已被系统断开", "流量现在直接发出，不经过加密连接。打开应用可重新连接。",
+            : notice(.unexpectedStop, "连接已被系统断开", "流量现在不受保护。打开应用可重新连接。",
                      .urgent, sound: true, relevance: 0.9, repeatKey: "unexpectedStop.system", interval: 1800)
     }
 
     static func alwaysOnPaused() -> StatusNotice {
-        notice(.alwaysOnPaused, "始终开启已暂停", "连接在应用之外被断开，系统暂停了自动连接，流量现在直接发出。打开应用可恢复。",
+        notice(.alwaysOnPaused, "始终开启已暂停", "连接在应用之外被断开，流量现在不受保护。打开应用可恢复。",
                .urgent, sound: true, relevance: 0.95)
     }
 
@@ -372,14 +372,14 @@ enum StatusNoticeCopy {
             body = "系统未能应用网络设置，请打开应用重试。"
         case .unreachable:
             title = "未能连接"
-            body = "暂时连不上服务器，保护没有开启，流量直接发出。"
+            body = "暂时连不上服务器。流量现在不受保护。"
         }
         return notice(.startFailed, title, body, alwaysOn ? .active : .urgent, sound: true, relevance: 0.85,
                       repeatKey: "startFailed.\(category.rawValue)", interval: 6 * 3600)
     }
 
     static func tcpFallback() -> StatusNotice {
-        notice(.tcpFallback, "已改用备用通道", "当前网络限制了 UDP，已改用 TCP 备用通道。连接仍受保护，速度可能变慢。",
+        notice(.tcpFallback, "已换用备用通道", "当前网络受限，已换用备用通道。连接仍受保护，可能会慢一些。",
                .passive, sound: false, relevance: 0.2)
     }
 
@@ -420,7 +420,7 @@ enum StatusNoticeCopy {
 /// - Stops and failed starts are reported only when traffic may now leave without the VPN or
 ///   needs the user, never for stops the app announced.
 /// - TCP that replaced the expected carrier for 20 s after the connection was confirmed is
-///   reported quietly (已改用备用通道), once per session unless QUIC held 10 min in between. The
+///   reported quietly (已换用备用通道), once per session unless QUIC held 10 min in between. The
 ///   extension reports TCP under 优先 TCP as the expected carrier (`TunnelCarrier(reported:preferTCP:)`).
 struct StatusNoticeMachine {
     struct Timing: Sendable {

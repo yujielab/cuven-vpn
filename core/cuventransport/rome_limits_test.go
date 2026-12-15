@@ -14,7 +14,10 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // The resume buffers of a session's flows, and of all sessions, have bounds: a flow on a live stream that would go
@@ -36,7 +39,7 @@ func TestRomeResumeBudgets(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for i := range n {
-			f.chunks.space()[i] = byte(f.read) + byte(i)
+			f.chunks.space(false)[i] = byte(f.read) + byte(i)
 		}
 		f.read += uint64(n)
 		f.keepLocked(n)
@@ -79,14 +82,15 @@ func TestRomeResumeBudgets(t *testing.T) {
 	}
 }
 
-// romeChunks keeps bytes across its pooled buffers in order, trims from the front, and never returns the buffer the
-// pump may be reading into.
+// romeChunks keeps bytes across its pooled buffers in order, small and bulk ones mixed (bulkread-relay), trims from
+// the front, and never returns the buffer the pump may be reading into.
 func TestRomeChunks(t *testing.T) {
 	var c romeChunks
 	var want []byte
 	next := byte(0)
+	bulk := false
 	add := func(n int) {
-		room := c.space()
+		room := c.space(bulk)
 		if len(room) < n {
 			n = len(room)
 		}
@@ -97,7 +101,8 @@ func TestRomeChunks(t *testing.T) {
 		}
 		c.grow(n)
 	}
-	for _, n := range []int{1000, 30000, 5000, 40000, 100, 32768, 7} {
+	for i, n := range []int{1000, 30000, 5000, 40000, 100, 32768, 7, 200000, 90000, 3} {
+		bulk = i >= 7 && i != 8
 		for n > 0 {
 			before := len(want)
 			add(n)
@@ -107,7 +112,14 @@ func TestRomeChunks(t *testing.T) {
 	if c.n != len(want) || string(c.bytes()) != string(want) {
 		t.Fatalf("kept %d bytes, want %d", c.n, len(want))
 	}
-	for _, n := range []int{10, 1000, 31000, 70000} {
+	sizes := map[int]int{}
+	for _, bp := range c.list {
+		sizes[cap(*bp)]++
+	}
+	if len(sizes) != 2 || sizes[romeCopyBuffer] == 0 || sizes[romeBulkBuffer] == 0 {
+		t.Fatalf("buffer sizes %v, want both %d and %d", sizes, romeCopyBuffer, romeBulkBuffer)
+	}
+	for _, n := range []int{10, 1000, 31000, 70000, 150000} {
 		c.trim(n)
 		want = want[n:]
 		if c.n != len(want) || string(c.bytes()) != string(want) {
@@ -235,6 +247,27 @@ func TestRomeDefaultSender(t *testing.T) {
 		if n := installed.Load(); n != tc.want {
 			t.Fatalf("sender %q: installed %d times, want %d", tc.sender, n, tc.want)
 		}
+	}
+}
+
+// defaultCC is romecc's sender for -rome-quic-cc, with the experiment switches in force when it is made.
+func TestRomeDefaultCCLossTol(t *testing.T) {
+	t.Cleanup(func() { exp.Set("") })
+	s := &RomeServer{opts: RomeOptions{QUICSender: romecc.LossTol}}
+	if _, ok := s.defaultCC().(*losstol.BBR1); !ok {
+		t.Fatalf("losstol: %T, want *losstol.BBR1", s.defaultCC())
+	}
+	s.opts.QUICSender, s.bbr = romecc.BBR1, true
+	exp.Set("builtin=off") // cc-rttconfirm and cc-drain are built in
+	if !s.relayHasDefault() {
+		t.Fatal("bbr1 on a bbr relay: want the relay's own sender kept")
+	}
+	exp.Set("cc-rttconfirm")
+	if s.relayHasDefault() {
+		t.Fatal("bbr1 with cc-rttconfirm: the relay's BBRv1 is not Rome's")
+	}
+	if _, err := NewRomeServer(RomeOptions{QUICSender: "brutal"}); err == nil {
+		t.Fatal("NewRomeServer took the sender brutal")
 	}
 }
 

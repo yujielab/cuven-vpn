@@ -49,10 +49,9 @@ var (
 // so the relay must run version 3 as well.
 type Config struct {
 	Endpoint string
-	// AlternateEndpoints are additional relay "host:port" endpoints (numeric host) the carrier race may use in
-	// every client mode, appended after the primary endpoint's addresses and de-duplicated. Empty by default.
-	// They come from the code's "ha" field (cuvenpayload) and stay pinned across a reconnect re-resolve, so a
-	// poisoned or empty lookup of the primary never drops them.
+	// AlternateEndpoints are the profile's alternate relay endpoints: numeric "host:port" addresses of the same
+	// relay identity and keys (备用服务器地址, alternates.go). They are used only while EnableAlternateRelays is on,
+	// and only when the primary endpoint looks IP-blocked. Empty by default.
 	AlternateEndpoints []string
 	PrivateKey         string
 	PeerPublicKey      string
@@ -143,6 +142,10 @@ type Config struct {
 	// Mode is ModeStandard (the core-side gate, R1): in any other mode trm is never asked for and nothing is split;
 	// Tunnel.SetMode applies a change.
 	TCPTermination bool
+	// UDPTermination (UDP-TERM, docs/design/UDP-TERM.md, 实验性, off by default), with TCPTermination in 标准:
+	// the device's non-DNS UDP flows are terminated too, each carried as one CONNECT-UDP request to a relay that
+	// grants utm (udpterm.go). Lab switch: CUVEN_R18_UDPTERM=1 (UDPTermFromEnv).
+	UDPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
 	// NoACKShape turns off 确认包整形 (DESIGN19 anti-classification, on by default; core/internal/ackthin Holder):
@@ -171,6 +174,12 @@ type Config struct {
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
 	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
 	EnvelopeV4 bool
+	// ReliableDownload (高安全's download under loss; DESIGN19 §3 #1, docs/research/solomon-loss2.md §1) asks an
+	// HTTPS/3 relay for NEG rc: the relay sends this session's downlink as DATAGRAM capsules on the request stream
+	// under plain BBRv1, so QUIC recovers carrier loss and the inner TCP sees delay instead of loss. The upload is
+	// unchanged: DATAGRAMs under the connection's own controller (NewReno in 高安全). The relay still carries only
+	// WireGuard ciphertext. A relay that does not grant rc changes nothing.
+	ReliableDownload bool
 	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
 	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
 	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
@@ -197,6 +206,24 @@ type Config struct {
 	// such a rotation fails closed (ErrPostQuantumUnavailable). The app should
 	// set it in 智能 and 高安全 (handoff/wire.md); nothing sets it yet.
 	PQInCarrierOnly bool
+	// PQRotateAlongside (后量子前向安全, built into 标准 and 智能; pq_alongside.go): when the relay grants pqr, the
+	// first rotation is sent alongside the first WireGuard handshake rather than before it, so the connect costs no
+	// round trip and 握手合并 and the speculative first flight stay on; once its answer arrives the session
+	// re-handshakes on the rotated key, then rotates every two hours. It does not fail closed: without the grant, or
+	// when the first rotation fails, the session runs on the static key (PostQuantumRotated reports which).
+	// PQInCarrierOnly applies to it as to PQPresharedKeyRotation. Ignored with PQPresharedKeyRotation.
+	PQRotateAlongside bool
+	// PQEarlyIfGranted (后量子前向安全, built into 高安全) is PQPresharedKeyRotation when the relay grants pqr: the
+	// rotation before the first handshake, failing closed if it fails. A relay without the grant leaves the session
+	// on the static key (an old relay keeps working; PostQuantumRotated reports it). Like PQPresharedKeyRotation it
+	// turns 握手合并 off, since the handshake must wait for the rotation.
+	PQEarlyIfGranted bool
+	// RelayGrantedSpeculative is the app's word that this relay granted NEG spc the last time it connected
+	// (Tunnel.RelayGranted; one bit the app keeps per saved server, the core stores nothing). With
+	// SetSpeculativeFirstFlight on, in 标准 with TCPTermination, Open then returns after the HTTPS/3 handshake and
+	// the device's first TCP connections leave in the same flight as the carrier request
+	// (tcpterm_speculative.go). False, or the switch off: Open is unchanged.
+	RelayGrantedSpeculative bool
 }
 
 // carriers validates Carriers and applies its default.
@@ -355,6 +382,8 @@ type Tunnel struct {
 	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
+	// pqRotated is set once the session's pre-shared key has been rotated with ML-KEM-768 (either mode).
+	pqRotated atomic.Bool
 }
 
 // peerKeys holds decoded WireGuard keys so they can be cleared in one place.
@@ -408,8 +437,15 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, errors.New("invalid obfuscation level")
 	}
 
+	// background is set when the opening's second part runs past this call (the speculative first flight): it then
+	// owns the keys, the startup context and the cleanup.
+	background := false
 	var keys peerKeys
-	defer keys.clear()
+	defer func() {
+		if !background {
+			keys.clear()
+		}
+	}()
 	if keys.private, err = decodeKey(cfg.PrivateKey); err != nil {
 		return nil, errors.New("invalid WireGuard private key")
 	}
@@ -420,7 +456,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if err != nil {
 		return nil, errors.New("invalid Cuven relay key")
 	}
-	defer clear(sharedKey[:])
+	defer func() {
+		if !background {
+			clear(sharedKey[:])
+		}
+	}()
 	if cfg.PresharedKey != "" {
 		if keys.preshared, err = decodeKey(cfg.PresharedKey); err != nil {
 			return nil, errors.New("invalid WireGuard preshared key")
@@ -439,7 +479,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 
 	starting, stopStart := context.WithTimeout(ctx, startupTimeout)
-	defer stopStart()
+	defer func() {
+		if !background {
+			stopStart()
+		}
+	}()
 	endpoints, err := resolveEndpoints(starting, cfg.Endpoint)
 	if err != nil {
 		return nil, err
@@ -447,17 +491,18 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if len(endpoints) == 0 {
 		return nil, errors.New("Cuven relay did not resolve to a usable address")
 	}
-	pinned := parsePinnedAlternates(cfg.AlternateEndpoints)
-	endpoints = mergeEndpoints(endpoints, pinned)
 	caches := cfg.SessionCaches
 	if caches == nil {
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
-	m.pinned = pinned
+	if alternatesOn.Load() {
+		m.alt.primaries = slices.Clone(endpoints)
+		m.alt.set(parseAlternateEndpoints(cfg.AlternateEndpoints))
+	}
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
-	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
+	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation && !cfg.PQEarlyIfGranted)
 	m.relayID = relayFingerprint(relayKey)
 	// The Solomon push: REL-A runs by default (addressRaceDefault); Config.AddressRace still turns it on alone.
 	m.addressRace = (cfg.AddressRace || !addressRaceOff.Load()) && !cfg.SequentialCarriers
@@ -477,10 +522,18 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if obf.ownsKeepalives() {
 		quicKeepAlive, persistentKeepalive = 0, 0
 	}
+	// The speculative first flight (tcpterm_speculative.go): Open returns once the first HTTPS/3 request flight is
+	// written, and the rest of the opening completes in the background.
+	early := earlyReady(cfg, carriers, m.opening.coalescing())
+	var flight func(*https3Pending) func(*https3Carrier)
+	if early {
+		m.flightWritten = make(chan struct{})
+		flight = m.firstFlight
+	}
 	features := cuventransport.ClientFeatures{
 		SessionID:     carrierSessionID(relayKey, &keys.private),
 		CoverLevel:    int(cfg.Obfuscation),
-		Bits:          (pqBits(cfg) | m.opening.bits()) &^ 1,
+		Bits:          (pqBits(cfg) | m.opening.bits() | alternateBits()) &^ 1,
 		MachineDigest: cfg.MachineDigest,
 		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
@@ -491,6 +544,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			// upload controller follow the same answer.
 			resolved := cfg
 			resolved.TunnelCC = resolveTunnelCC(cfg)
+			scoped := caches.forEndpoint(endpoint)
 			pending, err := dialHTTPS3(ctx, https3Options{
 				headStart:     m.headStart,
 				endpoint:      endpoint,
@@ -504,11 +558,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				junk:          cfg.InitialJunk,
 				ackDecimation: carrierAckDecimation(cfg),
 				trm:           m.trm.wanted,
+				flight:        flight,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,
-				sessionCache:  caches.quicTLS,
-				tokenStore:    caches.tokens,
-				persona:       caches.persona,
+				sessionCache:  scoped.quicTLS,
+				tokenStore:    scoped.tokens,
+				persona:       scoped.persona,
+				cacheScope:    scoped.scope,
 				client:        m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features)),
 				cc:            resolved.TunnelCC,
 			})
@@ -527,7 +583,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				relayKey:     relayKey,
 				policy:       cfg.SizePolicy,
 				hint:         hint,
-				sessionCache: caches.utls,
+				sessionCache: caches.forEndpoint(endpoint).utls,
 				// ev4 only toward a relay known to know it (envelope_v4.go tcpFeatures).
 				client: tcpFeatures(features, m.relayID+"|"+endpoint.String()),
 			})
@@ -563,13 +619,17 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
 	devTUN = withFlowScheduling(cfg.FlowFairQueue, mtu, m, devTUN, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
+	simKeepDevice(dev) // a no-op outside the sim build (tunnel_sim.go)
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
+	abort := func() {
+		cancel()
+		m.shutdown()
+		dev.Close()
+	}
 	defer func() {
-		if !applied {
-			cancel()
-			m.shutdown()
-			dev.Close()
+		if !applied && !background {
+			abort()
 		}
 	}()
 	// The device runs before the peer exists, so nothing is sent before a
@@ -591,138 +651,229 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			}
 		}
 	}
-	first, err := m.connectAny(starting, cfg.Hint, false)
-	if err != nil {
-		return nil, err
-	}
-	m.install(first, swapFirst)
-	if afterFirstInstall != nil {
-		afterFirstInstall()
-	}
-	// An initiation held after the carrier's flight and before its install goes now.
-	if held := m.opening.take(); held != nil {
-		m.sendWireGuard([][]byte{held})
-	}
-	var rotator *pqRotator
-	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
-		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
-			return nil, err
+	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
+	shapeACKs := func() {
+		if !cfg.NoACKShape {
+			t.ackHold = ackthin.NewHolder(0, 0, func(p []byte) error { return tun.inject(t.flowStart.pad(p, tun.mtu)) })
+			t.ackHold.SetSegment(tun.mtu - 40)
 		}
-		defer rotator.clear()
 	}
-	if cfg.PQPresharedKeyRotation {
-		// Fail closed: no rotation, no WireGuard packet.
-		if rotator == nil {
-			return nil, errPQRotation
-		}
-		psk, err := rotator.rotate(starting)
+	// complete is the opening from the first carrier on: the race, authorization, the WireGuard handshake and the
+	// supervisors. It runs before Open returns, except with the speculative first flight.
+	complete := func(starting context.Context) error {
+		first, err := m.connectAny(starting, cfg.Hint, false)
 		if err != nil {
-			return nil, errors.Join(ErrPostQuantumUnavailable, err)
+			return err
 		}
-		copy(keys.preshared[:], psk)
-		clear(psk)
-		keys.hasPSK = true
-	}
-	crash.Go("wg/tunnel:585 obf.run", func() { obf.run(lifetime) })
-	// Adding the peer with a persistent keepalive sends the first
-	// handshake now, over the carrier (when coalescing, it was added before
-	// the dial).
-	if !m.opening.coalescing() {
-		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
-			return nil, errors.New("could not configure WireGuard peer")
+		m.install(first, swapFirst)
+		m.trm.endSpeculation() // from here tcpTerm.granted serves
+		if afterFirstInstall != nil {
+			afterFirstInstall()
 		}
-	}
-	if peer := dev.LookupPeer(keys.public); peer != nil {
-		// Look the peer up on each use rather than keeping peer.SendKeepalive:
-		// a held *device.Peer closes a cycle through wireguard-go's queue
-		// finalizers (finalizer fn -> device -> bind -> manager -> Peer ->
-		// queue), so a closed tunnel would never be freed. After device.Close
-		// the lookup finds nothing. shutdown also clears this.
-		public := keys.public
-		keepalive := func() {
-			if p := dev.LookupPeer(public); p != nil {
+		// An initiation held after the carrier's flight and before its install goes now.
+		if held := m.opening.take(); held != nil {
+			m.sendWireGuard([][]byte{held})
+		}
+		var rotator *pqRotator
+		if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
+			if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
+				return err
+			}
+			defer rotator.clear()
+		}
+		// pqEarly: rotate before the first handshake (PQPresharedKeyRotation, or PQEarlyIfGranted with the grant). Not
+		// "early", which is the speculative opening's flag in the enclosing scope (shapeACKs below reads it).
+		pqEarly := cfg.PQPresharedKeyRotation || cfg.PQEarlyIfGranted && rotator != nil
+		if pqEarly {
+			// Fail closed: no rotation, no WireGuard packet.
+			if rotator == nil {
+				return errPQRotation
+			}
+			psk, err := rotator.rotate(starting)
+			if err != nil {
+				return errors.Join(ErrPostQuantumUnavailable, err)
+			}
+			copy(keys.preshared[:], psk)
+			clear(psk)
+			keys.hasPSK = true
+			t.pqRotated.Store(true)
+		}
+		crash.Go("wg/tunnel:585 obf.run", func() { obf.run(lifetime) })
+		// Adding the peer with a persistent keepalive sends the first
+		// handshake now, over the carrier (when coalescing, it was added before
+		// the dial).
+		if !m.opening.coalescing() {
+			if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+				return errors.New("could not configure WireGuard peer")
+			}
+		}
+		alongside := rotator != nil && cfg.PQRotateAlongside && !pqEarly
+		if alongside {
+			// pq_alongside.go: its own copy of the keys, since rotator is cleared when Open returns.
+			r := *rotator
+			r.dh, r.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+			crash.Go("wg/tunnel t.rotateAlongside", func() { t.rotateAlongside(lifetime, &r, keys.public) })
+		}
+		if peer := dev.LookupPeer(keys.public); peer != nil {
+			// Look the peer up on each use rather than keeping peer.SendKeepalive:
+			// a held *device.Peer closes a cycle through wireguard-go's queue
+			// finalizers (finalizer fn -> device -> bind -> manager -> Peer ->
+			// queue), so a closed tunnel would never be freed. After device.Close
+			// the lookup finds nothing. shutdown also clears this.
+			public := keys.public
+			keepalive := func() {
+				if m.hib.on.Load() {
+					return // R18 prototype: nothing is sent while hibernated
+				}
+				if p := dev.LookupPeer(public); p != nil {
+					p.SendKeepalive()
+				}
+			}
+			m.peerKeepalive.Store(&keepalive)
+			// R18 prototype (carriers_hibernate.go): wireguard-go's own persistent keepalive stops while hibernated.
+			setKeepalive := func(seconds int) {
+				if seconds < 0 {
+					seconds = persistentKeepalive
+				}
+				if dev.LookupPeer(public) == nil {
+					return
+				}
+				_ = dev.IpcSet("public_key=" + hex.EncodeToString(public[:]) + "\nupdate_only=true\npersistent_keepalive_interval=" +
+					strconv.Itoa(seconds) + "\n")
+			}
+			m.hib.setKeepalive.Store(&setKeepalive)
+			if obf.ownsKeepalives() {
+				peer.SendKeepalive()
+			}
+		}
+		if rotator != nil && !pqEarly && !alongside {
+			// A relay may still hold a rotated key for this device from a
+			// session with the switch on: restore the static key when the first
+			// handshake is slow to come. The goroutine has its own copy of the
+			// keys, since rotator is cleared when Open returns.
+			reverter := *rotator
+			reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+			go func() {
+				defer crash.Guard("wg/tunnel:618")
+				defer reverter.clear()
+				select {
+				case <-time.After(pqRevertAfter):
+				case <-starting.Done():
+					return
+				}
+				if last, err := lastHandshake(dev); err == nil && last == 0 {
+					_ = reverter.revert(starting)
+				}
+			}()
+		}
+		rescueCtx, stopRescue := context.WithCancel(starting)
+		rescued := make(chan struct{})
+		initiate := func() {
+			// A fresh initiation now: wireguard-go sends at most one per 5 s, and the first may have reached the server
+			// (resending it would be a replay). Before the first handshake the peer has no session to lose, so it is
+			// added again, which resets that limit, and its first initiation goes on the new carrier.
+			// With the PQ rotator its revert may change the peer's key meanwhile: the peer is kept, and the next
+			// initiation waits for wireguard-go's own retransmission.
+			if rotator == nil {
+				dev.RemovePeer(keys.public)
+				if configurePeer(dev, wgEndpoint, &keys, persistentKeepalive) != nil {
+					return
+				}
+			}
+			if p := dev.LookupPeer(keys.public); p != nil {
 				p.SendKeepalive()
 			}
 		}
-		m.peerKeepalive.Store(&keepalive)
-		if obf.ownsKeepalives() {
-			peer.SendKeepalive()
-		}
-	}
-	if rotator != nil && !cfg.PQPresharedKeyRotation {
-		// A relay may still hold a rotated key for this device from a
-		// session with the switch on: restore the static key when the first
-		// handshake is slow to come. The goroutine has its own copy of the
-		// keys, since rotator is cleared when Open returns.
-		reverter := *rotator
-		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 		go func() {
-			defer crash.Guard("wg/tunnel:618")
-			defer reverter.clear()
-			select {
-			case <-time.After(pqRevertAfter):
-			case <-starting.Done():
-				return
-			}
-			if last, err := lastHandshake(dev); err == nil && last == 0 {
-				_ = reverter.revert(starting)
-			}
+			defer crash.Guard("wg/tunnel:648")
+			defer close(rescued)
+			m.rescueStartup(rescueCtx, dev, initiate)
 		}()
-	}
-	rescueCtx, stopRescue := context.WithCancel(starting)
-	rescued := make(chan struct{})
-	initiate := func() {
-		// A fresh initiation now: wireguard-go sends at most one per 5 s, and the first may have reached the server
-		// (resending it would be a replay). Before the first handshake the peer has no session to lose, so it is
-		// added again, which resets that limit, and its first initiation goes on the new carrier.
-		// With the PQ rotator its revert may change the peer's key meanwhile: the peer is kept, and the next
-		// initiation waits for wireguard-go's own retransmission.
-		if rotator == nil {
-			dev.RemovePeer(keys.public)
-			if configurePeer(dev, wgEndpoint, &keys, persistentKeepalive) != nil {
-				return
+		watch, err := waitForHandshake(starting, dev)
+		stopRescue()
+		<-rescued // The supervisor owns the carrier from here.
+		if err != nil {
+			return err
+		}
+
+		if !early {
+			shapeACKs()
+		}
+		context.AfterFunc(lifetime, dup.stop)
+		m.fail = func(err error) {
+			t.failure.Store(&err)
+			t.device.Close()
+		}
+		applied = true
+		if pqEarly {
+			periodic := *rotator
+			periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+			crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })
+		}
+		crash.Go("wg/tunnel:668 m.supervise", func() { m.supervise(lifetime) })
+		crash.Go("wg/tunnel:669 t.monitor", func() { t.monitor(lifetime, watch) })
+		if m.allowed[CarrierUDP] {
+			if interval := t.udpKeepAliveInterval(cfg.Obfuscation); interval != nil {
+				crash.Go("wg/tunnel:672 t.keepAlive", func() { t.keepAlive(lifetime, interval) })
 			}
 		}
-		if p := dev.LookupPeer(keys.public); p != nil {
-			p.SendKeepalive()
-		}
+		return nil
 	}
+	if !early {
+		if err := complete(starting); err != nil {
+			return nil, err
+		}
+		return t, nil
+	}
+	// The speculative first flight. The Tunnel is whole before it is shared; the opening's context also ends when
+	// the tunnel is closed.
+	shapeACKs()
+	m.trm.prewarm()
+	opening, stopOpening := context.WithCancel(starting)
+	stopOnClose := context.AfterFunc(lifetime, stopOpening)
+	background = true
+	done := make(chan error, 1)
 	go func() {
-		defer crash.Guard("wg/tunnel:648")
-		defer close(rescued)
-		m.rescueStartup(rescueCtx, dev, initiate)
-	}()
-	watch, err := waitForHandshake(starting, dev)
-	stopRescue()
-	<-rescued // The supervisor owns the carrier from here.
-	if err != nil {
-		return nil, err
-	}
-
-	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
-	if !cfg.NoACKShape {
-		t.ackHold = ackthin.NewHolder(0, 0, func(p []byte) error { return tun.inject(t.flowStart.pad(p, tun.mtu)) })
-		t.ackHold.SetSegment(tun.mtu - 40)
-	}
-	context.AfterFunc(lifetime, dup.stop)
-	m.fail = func(err error) {
-		t.failure.Store(&err)
-		t.device.Close()
-	}
-	applied = true
-	if cfg.PQPresharedKeyRotation {
-		periodic := *rotator
-		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
-		crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })
-	}
-	crash.Go("wg/tunnel:668 m.supervise", func() { m.supervise(lifetime) })
-	crash.Go("wg/tunnel:669 t.monitor", func() { t.monitor(lifetime, watch) })
-	if m.allowed[CarrierUDP] {
-		if interval := t.udpKeepAliveInterval(cfg.Obfuscation); interval != nil {
-			crash.Go("wg/tunnel:672 t.keepAlive", func() { t.keepAlive(lifetime, interval) })
+		defer crash.Guard("wg/tunnel: speculative opening")
+		err := complete(opening)
+		if err != nil {
+			// Refuse first: endSpeculation forgets the link, and reset could then no longer cancel the streams
+			// still waiting for an answer, leaving their device flows to whatever the netstack's close does.
+			m.trm.refuseSpeculation()
 		}
+		m.trm.endSpeculation()
+		if err != nil {
+			// As a tunnel that fails later: the reason is kept, the device closes and Done is closed.
+			if lifetime.Err() == nil {
+				t.failure.Store(&err)
+			}
+			m.trm.reset()
+			abort()
+		}
+		keys.clear()
+		clear(sharedKey[:])
+		stopOnClose()
+		stopOpening()
+		stopStart()
+		done <- err
+	}()
+	select {
+	case <-m.flightWritten:
+		// The opening may have failed at the same moment: then it is an error of Open, as without the switch.
+		select {
+		case err := <-done:
+			if err != nil {
+				return nil, err
+			}
+		default:
+		}
+		return t, nil
+	case err := <-done:
+		if err != nil {
+			return nil, err
+		}
+		return t, nil
 	}
-	return t, nil
 }
 
 // tcpPending adapts the TCP carrier's phase 2 to the race.
@@ -803,7 +954,11 @@ func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys, 
 	buf = append(buf, "\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval="...)
 	buf = strconv.AppendInt(buf, int64(persistentKeepalive), 10)
 	buf = append(buf, '\n')
-	return dev.IpcSetOperation(bytes.NewReader(buf))
+	if err := dev.IpcSetOperation(bytes.NewReader(buf)); err != nil {
+		return err
+	}
+	simKeepPeer(dev.LookupPeer(keys.public)) // a no-op outside the sim build (tunnel_sim.go)
+	return nil
 }
 
 func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
@@ -1095,6 +1250,13 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {
+	// A packet already queued for the device goes first, even once the tunnel is done: the resets of flows the
+	// tunnel ended on its way down are queued just before it closes.
+	select {
+	case packet := <-t.tun.egress:
+		return packet, nil
+	default:
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1248,63 +1410,6 @@ func resolveEndpoints(ctx context.Context, endpoint string) ([]netip.AddrPort, e
 	return endpoints, nil
 }
 
-// maxEndpoints bounds the relay address set the carrier race runs over (primary-resolved plus pinned alternates):
-// up to 3 resolved A/AAAA plus up to 2 pinned alternates.
-const maxEndpoints = 5
-
-// endpointResolveTimeout bounds a reconnect's re-resolution of the primary endpoint so a hanging DNS answer cannot
-// stall failover; the pinned alternates and last-known-good set remain usable meanwhile.
-const endpointResolveTimeout = 5 * time.Second
-
-// parsePinnedAlternates parses numeric "host:port" alternates, dropping anything non-numeric, zoned or malformed
-// (the code layer already validates them; this is defence in depth). The order is preserved and duplicates removed.
-func parsePinnedAlternates(specs []string) []netip.AddrPort {
-	var out []netip.AddrPort
-	seen := map[netip.AddrPort]bool{}
-	for _, spec := range specs {
-		host, port, err := net.SplitHostPort(spec)
-		if err != nil {
-			continue
-		}
-		addr, err := netip.ParseAddr(host)
-		if err != nil || addr.Zone() != "" {
-			continue
-		}
-		value, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || value == 0 {
-			continue
-		}
-		ap := netip.AddrPortFrom(addr.Unmap(), uint16(value))
-		if !seen[ap] {
-			seen[ap] = true
-			out = append(out, ap)
-		}
-	}
-	return out
-}
-
-// mergeEndpoints returns primary followed by the entries of extra not already present, capped at maxEndpoints.
-// It preserves order (resolved/last-known-good first, then pinned), so the carrier race keeps trying the primary
-// addresses first and falls back to the pinned alternates.
-func mergeEndpoints(primary, extra []netip.AddrPort) []netip.AddrPort {
-	out := make([]netip.AddrPort, 0, maxEndpoints)
-	seen := map[netip.AddrPort]bool{}
-	add := func(list []netip.AddrPort) {
-		for _, ap := range list {
-			if len(out) == maxEndpoints {
-				return
-			}
-			if !seen[ap] {
-				seen[ap] = true
-				out = append(out, ap)
-			}
-		}
-	}
-	add(primary)
-	add(extra)
-	return out
-}
-
 func decodeKey(encoded string) ([32]byte, error) {
 	var key [32]byte
 	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
@@ -1327,3 +1432,9 @@ func decodeKey(encoded string) ([32]byte, error) {
 // is reused (H4, hotpath.go). The caller must not read packet afterwards. Optional: a packet never released is
 // collected as before.
 func (t *Tunnel) ReleasePacket(packet []byte) { tunRelease(packet) }
+
+// simKeepDevice is the sim build's hook on every new device (tunnel_sim.go); a no-op otherwise.
+var simKeepDevice = func(*device.Device) {}
+
+// simKeepPeer is the sim build's hook on every configured peer (tunnel_sim.go); a no-op otherwise.
+var simKeepPeer = func(*device.Peer) {}

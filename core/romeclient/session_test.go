@@ -353,13 +353,28 @@ func TestSessionEarlyFailsClosedWithoutPQ(t *testing.T) {
 	}
 	answer(ctrl, http.StatusOK)
 	_ = c.Close() // the handshake completed with a classical group: the carrier closes the connection
+	// With early flows (built in) Start returns once the flight is offered, before the server's answer; either way
+	// the connection must never be installed and the session must end with an error.
 	select {
 	case err := <-started:
 		if err == nil {
-			t.Fatal("a connection without the PQ group was used")
+			select {
+			case <-s.Done():
+			case <-time.After(3 * time.Second):
+				t.Fatal("attach did not fail")
+			}
+			if s.Err() == nil {
+				t.Fatal("the session ended without an error")
+			}
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("attach did not fail")
+	}
+	s.mu.Lock()
+	installed := s.att != nil
+	s.mu.Unlock()
+	if installed {
+		t.Fatal("a connection without the PQ group was used")
 	}
 	if store.puts() != 0 {
 		t.Fatal("the spent ticket was put back")
@@ -655,5 +670,112 @@ func TestSessionCloseFailsParkedFlow(t *testing.T) {
 	}
 	if _, err := conn.Write([]byte("x")); err == nil {
 		t.Fatal("Write succeeded after Close")
+	}
+}
+
+// The old connection remains open during handover. Exercise the dial config
+// that QUIC keeps for window auto-tuning and both live capsule readers.
+func TestSettingsAcrossReconnect(t *testing.T) {
+	link, _ := testLink(t)
+	store := NewTicketStore(link)
+	s := New(Config{Link: link, Tickets: store})
+	defer s.Close()
+	saved := dialRace
+	defer func() { dialRace = saved }()
+
+	attach := func() (*attachment, *Config, *fakeStream) {
+		t.Helper()
+		var cfg *Config
+		c := newFakeCarrier()
+		dialRace = func(_ context.Context, dialCfg *Config, _ tls.ClientSessionCache, _ *EarlyState) (Carrier, error) {
+			cfg = dialCfg
+			return fakeQ{c}, nil
+		}
+		go func() { answer(<-c.opened, http.StatusOK) }()
+		a, err := s.attachOnly(t.Context(), CarrierQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctrl := a.ctrl.(*fakeStream)
+		t.Cleanup(func() { ctrl.Reset(); a.kill() })
+		return a, cfg, ctrl
+	}
+	send := func(ctrl *fakeStream, buffer uint64, ticket string) {
+		t.Helper()
+		b := rome.AppendSettings(nil, rome.Settings{rome.SettingResumeBuffer: buffer})
+		if ticket != "" {
+			b = rome.AppendTicket(b, &rome.TicketCapsule{Ticket: []byte(ticket), Lifetime: 3600})
+		}
+		// A second pipe write waits until the previous capsules were handled.
+		for _, payload := range [][]byte{b, rome.AppendCapsule(nil, rome.CapsulePadding, nil)} {
+			if _, err := ctrl.downW.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	first, oldCfg, oldCtrl := attach()
+	if !s.install(first) {
+		t.Fatal("first install failed")
+	}
+	send(oldCtrl, 8<<20, "")
+	if !windowAllowed(oldCfg, 1<<20) {
+		t.Fatal("first connection did not apply its settings")
+	}
+	next, newCfg, ctrl := attach()
+	defer next.kill()
+	if windowAllowed(newCfg, 1<<20) {
+		t.Error("new connection grew before its own SETTINGS")
+	}
+	send(ctrl, 1<<20, "new") // read before install
+	if !s.install(next) {
+		t.Fatal("second install failed")
+	}
+	if !windowAllowed(oldCfg, 1<<20) {
+		t.Error("new connection shrank the old connection's window")
+	}
+	send(oldCtrl, 8<<20, "late")
+	if !windowAllowed(newCfg, 700<<10) || windowAllowed(newCfg, 1<<20) {
+		t.Error("late SETTINGS replaced the new connection's window limit")
+	}
+	if ticket, _, ok := store.Take(); !ok || string(ticket.Ticket) != "new" {
+		t.Error("late ticket displaced the new connection's ticket")
+	}
+	st := store.(*ticketStore)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if got := st.settings[rome.SettingResumeBuffer]; got != 1<<20 {
+		t.Errorf("remembered RESUME_BUFFER %d from the wrong connection", got)
+	}
+}
+
+// A GOAWAY on a replacement can arrive before install, and the previous
+// connection's GOAWAY may still arrive afterwards. Neither should make
+// supervise abandon the other connection.
+func TestGoAwayDuringHandover(t *testing.T) {
+	s := New(Config{})
+	defer s.Close()
+	old := &attachment{s: s, c: newFakeCarrier(), ctrl: newFakeStream(nil), dead: make(chan struct{})}
+	next := &attachment{s: s, c: newFakeCarrier(), ctrl: newFakeStream(nil), dead: make(chan struct{})}
+	defer old.kill()
+	defer next.kill()
+	if !s.install(old) {
+		t.Fatal("first install failed")
+	}
+	next.requestReconnect(ReconnectGoAway)
+	if len(s.reconnect) != 0 {
+		t.Error("standby connection interrupted the current one")
+	}
+	if !s.install(next) {
+		t.Fatal("replacement install failed")
+	}
+	select {
+	case <-s.reconnect:
+	default:
+		t.Fatal("lost pending GOAWAY on replacement")
+	}
+	old.requestReconnect(ReconnectGoAway)
+	if len(s.reconnect) != 0 {
+		t.Error("stale GOAWAY interrupted the replacement")
 	}
 }

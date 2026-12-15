@@ -51,6 +51,8 @@ type Stack struct {
 	up     *upstream
 	cancel context.CancelFunc
 	relay  chan error
+	// restoreDownlink undoes installDownlinkSwitch (downlink.go).
+	restoreDownlink func()
 }
 
 // StartStack builds the stack over path inside the caller's bubble. carriers is the client's carrier list (nil: 仅
@@ -81,6 +83,8 @@ type StackOptions struct {
 	// ToServer, when set, sees every WireGuard message the relay forwards to the server, when it arrives (the
 	// field lab marks the handshake initiation in its traces with it).
 	ToServer func(msg []byte)
+	// HTTPS3 is the relay's HTTPS/3 options (zero: no cover, as before).
+	HTTPS3 cuventransport.HTTPS3Options
 }
 
 // StartStackWith is StartStack with options.
@@ -104,10 +108,23 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	up.observe = o.ToServer
 	s.up = up
 	s.server = device.NewDevice(s.srvTUN, up.bind(), device.NewLogger(device.LogLevelSilent, ""))
+	// Kept from creation, not only once closed: a stack that fails before Close is returned to no caller.
+	keptMu.Lock()
+	keptStacks = append(keptStacks, s)
+	keptMu.Unlock()
 	if err := s.server.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(serverKey.Bytes()), upstreamAddr.Port(), hex.EncodeToString(clientKey.PublicKey().Bytes()),
 		hex.EncodeToString(psk), clientInner)); err != nil {
 		return nil, err
+	}
+	// The server's peer holds the queues whose finalizers would run outside the bubble once Close drops it
+	// (keptStacks's note); keep it with the stack.
+	var clientPub device.NoisePublicKey
+	copy(clientPub[:], clientKey.PublicKey().Bytes())
+	if p := s.server.LookupPeer(clientPub); p != nil {
+		keptMu.Lock()
+		keptPeers = append(keptPeers, p)
+		keptMu.Unlock()
 	}
 	if err := s.server.Up(); err != nil {
 		return nil, err
@@ -125,6 +142,7 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.restoreDownlink = installDownlinkSwitch()
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}
 	if o.Relay != nil {
 		o.Relay(&relayCfg)
@@ -134,11 +152,10 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 			udp, _ := relayConn.(*net.UDPConn)
 			tcpTLS := serverTLS.Clone()
 			tcpTLS.NextProtos = nil // the relay sets the TCP carrier's ALPN
-			s.relay <- cuventransport.ServeHTTPSRelay(ctx, udp, o.TCPListener, serverTLS, tcpTLS, relayCfg,
-				cuventransport.HTTPS3Options{})
+			s.relay <- cuventransport.ServeHTTPSRelay(ctx, udp, o.TCPListener, serverTLS, tcpTLS, relayCfg, o.HTTPS3)
 			return
 		}
-		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS, relayCfg, cuventransport.HTTPS3Options{})
+		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS, relayCfg, o.HTTPS3)
 	}()
 	leaf := sha256.Sum256(serverTLS.Certificates[0].Certificate[0])
 	if carriers == nil {
@@ -187,11 +204,27 @@ func (s *Stack) Close() {
 	}
 	s.cancel()
 	<-s.relay
+	if s.restoreDownlink != nil {
+		s.restoreDownlink()
+	}
 	s.server.Close()
 	s.up.close()
 	netpath.SimRoute(nil)
 	cuventransport.SimUpstream(nil)
+	keptMu.Lock()
+	keptStacks = append(keptStacks, s)
+	keptMu.Unlock()
 }
+
+// keptStacks holds every closed stack for the test binary's life. wireguard-go sets finalizers on its queues
+// (device.flushInboundQueue) that receive from channels made in the bubble; a finalizer runs outside any bubble, so Go
+// aborts the binary ("receive on synctest channel from outside bubble", seen once in CI's -tags sim run). Kept
+// reachable, the devices are never finalized.
+var (
+	keptMu     sync.Mutex
+	keptStacks []*Stack
+	keptPeers  []*device.Peer // the server's peers: Close drops them from the kept device
+)
 
 // upstream is the relay's in-memory link to the WireGuard server: every relay session dials its own pair; the
 // server's bind receives from all of them and answers each on its own.

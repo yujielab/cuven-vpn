@@ -156,6 +156,9 @@ type sentPacketHandler struct {
 	// Only applies to the application-data packet number space.
 	numProbesToSend int
 
+	// Cuven: patch 37 (cuven_probe_ceiling.go).
+	cuvenProbe cuvenProbeCeiling
+
 	// The alarm timeout
 	alarm alarmTimer
 
@@ -323,6 +326,7 @@ func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotim
 		h.peerAddressValidated = true
 		h.setLossDetectionTimer(t)
 	}
+	h.cuvenHeardPacket(l) // Cuven: patch 37
 }
 
 func (h *sentPacketHandler) SentPacket(
@@ -371,7 +375,11 @@ func (h *sentPacketHandler) SentPacket(
 		return
 	}
 	if isAckEliciting {
-		pnSpace.lastAckElicitingPacketTime = t
+		// Cuven: patch 58. The reactive probe does not restart the PTO alarm: the next PTO stays where the last
+		// timer-driven send put it (cuven_probe_heard.go).
+		if !h.cuvenReactiveSent(encLevel) {
+			pnSpace.lastAckElicitingPacketTime = t
+		}
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
 		for _, f := range frames { // Cuven: patch 15
@@ -839,7 +847,7 @@ func (h *sentPacketHandler) getPTOTimeAndSpace(now monotime.Time) (pto monotime.
 	}
 	if h.handshakeConfirmed && h.appDataPackets.numOutstanding > 0 &&
 		!h.appDataPackets.lastAckElicitingPacketTime.IsZero() {
-		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.getScaledPTO(true))
+		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.cuvenScaledPTO(now)) // Cuven: patch 37
 		if pto.IsZero() || (!t.IsZero() && t.Before(pto)) {
 			pto = t
 			encLevel = protocol.Encryption1RTT
@@ -1159,6 +1167,13 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT && h.cuvenProbe.queued { // Cuven: patch 58: never beyond upstream's two
+		h.cuvenProbe.queued = false
+		h.numProbesToSend = 2
+	}
+	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 37: one probe at the ceiling
+		h.numProbesToSend--
+	}
 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
 	switch encLevel {
 	case protocol.EncryptionInitial:

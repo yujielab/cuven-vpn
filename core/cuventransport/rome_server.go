@@ -21,7 +21,10 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
 // RomeOptions configures the Cuven Rome server of an HTTPS relay (docs/protocol/ROME-v1.md, DESIGN20). Rome shares
@@ -46,7 +49,7 @@ type RomeOptions struct {
 	ResumeSessionBuffer, ResumeTotalBuffer int
 	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
 	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 29), "bbr1" (the fork's BBRv1 as ported from
-	// Hysteria 2, whose default it is) or "newreno"; "" selects bbrq. Cuven Solomon's connections keep the relay's
+	// Hysteria 2, whose default it is), "newreno" or "losstol" (romecc's loss-tolerant bbrq, built in); "" selects losstol. Cuven Solomon's connections keep the relay's
 	// -quic-cc.
 	QUICSender string
 	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
@@ -80,7 +83,7 @@ const (
 	romeMaxResumeGrace    = 120 * time.Second
 	// Resume buffers (§6.5): per flow, per session, and for the whole server.
 	romeDefaultResumeBuffer  = 8 << 20
-	romeDefaultSessionBuffer = 32 << 20
+	romeDefaultSessionBuffer = 8 << 20 // built in from the final row (relaycost: peak memory under HY2's)
 	romeDefaultTotalBuffer   = 256 << 20
 	romeMinTotalBuffer       = 16 << 20
 	// romeLimitsRetrySpreadMS bounds the random retry_after of the ROME_GOAWAY (maintenance) that ends a session
@@ -138,12 +141,10 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	if opts.ResumeSessionBuffer < opts.ResumeBuffer || opts.ResumeTotalBuffer < opts.ResumeSessionBuffer {
 		return nil, errors.New("Rome resume buffers must grow from flow to session to server")
 	}
-	switch opts.QUICSender {
-	case "":
-		opts.QUICSender = "bbrq"
-	case "bbrq", "bbr1", "newreno":
-	default:
-		return nil, errors.New("Rome QUIC sender must be bbrq, bbr1 or newreno")
+	if opts.QUICSender == "" {
+		opts.QUICSender = romecc.LossTol
+	} else if !romecc.Valid(opts.QUICSender) {
+		return nil, errors.New("Rome QUIC sender must be " + romecc.Names)
 	}
 	if opts.finishLinger <= 0 {
 		opts.finishLinger = romeFinishLinger
@@ -329,6 +330,9 @@ type romeConn struct {
 	value   string // The verified authorization value; "" until one verifies.
 	session *romeSession
 	resumed bool // The session came from a ticket's earlier connection (rome-resumed).
+	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched, carrier Q); nil with
+	// the switch off and on carrier T.
+	budget *sched.Budget
 }
 
 // close ends the connection: an authorized connection is exempt from eviction, so it must not outlive its session.
@@ -350,6 +354,9 @@ func romeConnOfSlot(slot *https3Slot, conn *quic.Conn) *romeConn {
 		return rc
 	}
 	rc := &romeConn{carrier: romeQ, slot: slot, quic: conn}
+	if exp.On(sched.Switch) {
+		rc.budget = sched.NewBudget()
+	}
 	if slot.rome.CompareAndSwap(nil, rc) {
 		return rc
 	}
@@ -392,6 +399,7 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
 		w.WriteHeader(status)
 		return true
 	case session:
+		romeProbeDemand(conn, true)
 		s.serveSession(w, r, rc)
 	default:
 		s.serveTCPFlow(w, r, rc)
@@ -534,6 +542,7 @@ func (s *RomeServer) admit(rc *romeConn) bool {
 		}
 		rc.slot.romeWindows.Store(true)
 		s.applySender(rc)
+		s.armRomeResume(rc) // rome_startup.go: off by default
 		return true
 	default:
 		return rc.tcpSlot == nil || rc.tcpSlot.authorize()
@@ -647,6 +656,9 @@ func (s *RomeServer) settings(user *romeUser) rome.Settings {
 	if s.opts.ResumeGrace > 0 {
 		set[rome.SettingResumeGraceMS] = uint64(s.opts.ResumeGrace / time.Millisecond)
 		set[rome.SettingResumeBuffer] = uint64(s.opts.ResumeBuffer)
+	}
+	if romeFECOffered() {
+		set[rome.SettingUDPFEC] = 1
 	}
 	return set
 }

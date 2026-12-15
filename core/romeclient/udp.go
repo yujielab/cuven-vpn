@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/pmtufit"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
 
@@ -26,12 +29,24 @@ import (
 // packet, and a socket keeps at most udpMaxFlowsPerSocket flows, closing the least recently used beyond.
 
 func init() {
-	newUDPMux = func(s *Session) udpMux { return newUDPFlows(s.cfg.Now) }
+	newUDPMux = func(s *Session) udpMux {
+		m := newUDPFlows(s.cfg.Now)
+		m.await = s.awaitOffered
+		return m
+	}
 }
 
 const (
-	// udpQueue is how many received payloads one UDP session holds before it drops (the netstack reads them at once).
+	// udpQueue is how many received payloads one UDP session hands to its reader at once (the netstack reads them
+	// at once). Behind it the session keeps a backlog sized in bytes (udpBacklog): a burst from the carrier (a
+	// retransmitted stream packet releasing the DATAGRAM capsules behind it, a loss repair releasing what it held)
+	// is more than 64 payloads, and dropping it made the inner connection pay the outer loss twice.
 	udpQueue = 64
+	// udpBacklogBytes and udpBacklogSession bound a socket's and a session's backlog; over either, the oldest
+	// payloads go first (what an inner QUIC or real-time flow needs least). 512 KiB is about 0.2 s of a 20 Mbit/s
+	// flow; the session's 2 MiB keeps the worst case inside the iOS extension's memory.
+	udpBacklogBytes   = 512 << 10
+	udpBacklogSession = 2 << 20
 	// udpMaxFlowsPerSocket caps one socket's destinations; beyond it the least recently used flow is closed.
 	udpMaxFlowsPerSocket = 256
 	// udpMaxHeld caps the refused destinations remembered per session.
@@ -60,6 +75,21 @@ type udpFlows struct {
 	socks   map[*udpSocket]struct{}
 	held    map[string]udpHeld // refused authorities (session-wide)
 	pending []uint64           // flows closed while detached: ROME_UDP_CLOSE after a resume
+
+	// FEC state belongs to one attachment. Only counters survive a resume.
+	fec         *udpFEC
+	fecCounters cuventransport.FECCounters
+	fecSplit    atomic.Uint64
+	fecGateOns  atomic.Uint64
+	// drops counts received payloads dropped because the socket's backlog was over its bound (the oldest go).
+	drops atomic.Uint64
+	// backlog is the bytes in every socket's backlog together (udpBacklogSession).
+	backlog atomic.Int64
+	// fitDrops counts device QUIC probes exp:fit dropped.
+	fitDrops atomic.Uint64
+	// await, when set, waits while the session's first attachment is offered but not installed (pipeline.go): the
+	// tunnel is open then, and a payload sent now (the device's first DNS query) would be dropped as detached.
+	await func()
 }
 
 // udpHeld is a refused authority: no OPEN before until; hold is the last hold for error 4 (doubled next time).
@@ -80,7 +110,8 @@ type udpFlow struct {
 	id        uint64
 	authority string // the destination as the netstack names it, "ip:port" (IPv6 in brackets)
 	sock      *udpSocket
-	used      uint64 // the socket's send counter at the last payload (least recently used goes first)
+	used      uint64       // the socket's send counter at the last payload (least recently used goes first)
+	fit       *pmtufit.Fit // exp:fit (goodput.go); nil when off
 }
 
 // udpSocket is one tunnel.UDPSession.
@@ -92,6 +123,109 @@ type udpSocket struct {
 	in     chan udpPayload
 	done   chan struct{}
 	once   sync.Once
+	// The backlog behind in: payloads that arrived while in was full, oldest first, at most udpBacklogBytes.
+	// in always holds the oldest payloads: a payload goes straight to in only while the backlog is empty.
+	qmu    sync.Mutex
+	back   []udpPayload
+	backAt int // back[backAt:] is the backlog
+	backN  int // its bytes
+}
+
+// enqueue queues one received payload for the reader. With the reader behind and the backlog at its bound, the
+// oldest payload is dropped.
+func (u *udpSocket) enqueue(p udpPayload) {
+	u.qmu.Lock()
+	defer u.qmu.Unlock()
+	select {
+	case <-u.done: // closed (Close discards the backlog under qmu): nothing is queued after it
+		return
+	default:
+	}
+	n := int64(len(p.b))
+	for {
+		u.refillLocked() // now the backlog is empty or in is full
+		if u.backAt == len(u.back) {
+			select {
+			case u.in <- p:
+				return
+			default:
+			}
+		}
+		if u.backN+len(p.b) <= udpBacklogBytes && u.m.backlog.Load()+n <= udpBacklogSession {
+			break
+		}
+		// Over a bound: this socket's oldest payload goes, the one at the head of in.
+		select {
+		case <-u.in:
+			u.m.drops.Add(1)
+		default:
+			// The reader emptied in meanwhile. With a backlog, the next round moves it up; with none, the
+			// session's bound is full of other sockets' payloads and this socket has nothing older to give.
+			if u.backAt == len(u.back) {
+				select {
+				case u.in <- p:
+				default:
+					u.m.drops.Add(1)
+				}
+				return
+			}
+		}
+	}
+	u.back = append(u.back, p)
+	u.backN += len(p.b)
+	u.m.backlog.Add(n)
+}
+
+func (u *udpSocket) popBackLocked() {
+	n := len(u.back[u.backAt].b)
+	u.back[u.backAt] = udpPayload{}
+	u.backAt++
+	u.backN -= n
+	u.m.backlog.Add(-int64(n))
+	switch {
+	case u.backAt == len(u.back):
+		u.back, u.backAt = u.back[:0], 0
+		if cap(u.back) > 4*udpQueue {
+			u.back = nil // a burst's backing array is not kept
+		}
+	case u.backAt > udpQueue && 2*u.backAt >= len(u.back):
+		// The taken prefix is at least half the slice: move the backlog down, so that a backlog that never
+		// quite empties keeps a slice of its own size instead of one that grows with every payload ever queued.
+		n := copy(u.back, u.back[u.backAt:])
+		clear(u.back[n:])
+		u.back, u.backAt = u.back[:n], 0
+		if cap(u.back) > 4*udpQueue && cap(u.back) > 4*n {
+			u.back = append([]udpPayload(nil), u.back...) // and give a burst's array back
+		}
+	}
+}
+
+// refillLocked moves the backlog's oldest payloads into in while it has room.
+func (u *udpSocket) refillLocked() {
+	for u.backAt < len(u.back) {
+		select {
+		case u.in <- u.back[u.backAt]:
+			u.popBackLocked()
+		default:
+			return
+		}
+	}
+}
+
+// refill is the reader's side: after it took a payload, the backlog moves up.
+func (u *udpSocket) refill() {
+	u.qmu.Lock()
+	u.refillLocked()
+	u.qmu.Unlock()
+}
+
+// discardBacklog releases a closed socket's backlog.
+func (u *udpSocket) discardBacklog() {
+	u.qmu.Lock()
+	for u.backAt < len(u.back) {
+		u.popBackLocked()
+	}
+	u.qmu.Unlock()
 }
 
 type udpPayload struct {
@@ -117,6 +251,7 @@ func (m *udpFlows) attach(a Attachment) {
 		return
 	}
 	m.att = a
+	m.startFECLocked(a)
 	var reopen []*udpFlow
 	var closes []uint64
 	if a.Resumed() {
@@ -148,32 +283,51 @@ func (m *udpFlows) attach(a Attachment) {
 func (m *udpFlows) detach() {
 	m.mu.Lock()
 	m.att = nil
+	m.stopFECLocked()
 	m.mu.Unlock()
 }
 
-func (m *udpFlows) datagram(flowID uint64, payload []byte) {
+func (m *udpFlows) datagram(a Attachment, flowID uint64, payload []byte) {
+	if flowID == rome.FECFlowID {
+		m.fecDatagram(a, payload)
+		return
+	}
+	m.deliver(a, flowID, payload)
+}
+
+// deliver queues one received payload of a flow for its socket.
+func (m *udpFlows) deliver(a Attachment, flowID uint64, payload []byte) {
 	m.mu.Lock()
+	// The old reader can outlive a resume, including a pending FEC callback.
+	if a != m.att {
+		m.mu.Unlock()
+		return
+	}
 	f := m.byID[flowID]
 	m.mu.Unlock()
 	if f == nil {
 		return // unknown flow IDs are dropped (§7.2)
 	}
 	select {
-	case f.sock.in <- udpPayload{b: append([]byte(nil), payload...), from: f.authority}:
 	case <-f.sock.done:
-	default: // the socket is not reading: drop, as a full UDP receive buffer would
+		return
+	default:
 	}
+	f.sock.enqueue(udpPayload{b: append([]byte(nil), payload...), from: f.authority})
 }
 
-func (m *udpFlows) capsule(typ uint64, value []byte) {
+func (m *udpFlows) capsule(a Attachment, typ uint64, value []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a != m.att {
+		return
+	}
 	switch typ {
 	case rome.CapsuleUDPStatus:
 		st, err := rome.ParseUDPStatus(value)
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
 		f := m.byID[st.FlowID]
 		if f == nil {
 			return
@@ -191,11 +345,9 @@ func (m *udpFlows) capsule(typ uint64, value []byte) {
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
 		if f := m.byID[id]; f != nil {
 			m.forget(f)
 		}
-		m.mu.Unlock()
 	}
 }
 
@@ -258,6 +410,7 @@ func (m *udpFlows) close() {
 	m.mu.Lock()
 	m.closed = true
 	m.att = nil
+	m.stopFECLocked()
 	socks := make([]*udpSocket, 0, len(m.socks))
 	for u := range m.socks {
 		socks = append(socks, u)
@@ -292,6 +445,9 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 	}
 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
 	u.m.sent.Store(u.m.now().UnixNano())
+	if u.m.await != nil {
+		u.m.await()
+	}
 	u.sendMu.Lock()
 	defer u.sendMu.Unlock()
 	m := u.m
@@ -332,10 +488,17 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			m.closeFlows(evicted)
 		}
 		f = &udpFlow{id: id, authority: authority, sock: u}
+		if exp.On(expFit) {
+			f.fit = new(pmtufit.Fit)
+		}
 		u.flows[authority] = f
 		m.byID[f.id] = f
 	}
 	f.used = u.sends
+	var fs *udpFEC
+	if m.fec != nil && m.fec.send && m.fec.gate.On() {
+		fs = m.fec
+	}
 	m.mu.Unlock()
 	sendUDPCloses(a, evicted)
 	if fresh {
@@ -343,13 +506,20 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			return nil
 		}
 	}
+	if fs.sendPayload(a, f.id, payload) {
+		return nil
+	}
+	if f.fit != nil && a.Kind() == CarrierQ && f.fit.Drop(payload, a.MaxDatagramPayload()-quicvarint.Len(f.id)) {
+		m.fitDrops.Add(1)
+		return nil // an inner QUIC probe the datagram room would not carry whole (exp:fit)
+	}
 	sendUDPPayload(a, f.id, payload)
 	return nil
 }
 
 // sendUDPPayload sends one payload as an HTTP Datagram when it fits the path, otherwise as a DATAGRAM capsule.
 func sendUDPPayload(a Attachment, id uint64, payload []byte) {
-	b := rome.AppendDatagramPayload(nil, id, payload)
+	b := rome.AppendDatagramPayload(make([]byte, 0, quicvarint.Len(id)+len(payload)), id, payload)
 	if a.Kind() == CarrierQ && len(b) <= a.MaxDatagramPayload() {
 		if err := a.SendDatagram(b); err == nil {
 			return
@@ -363,6 +533,7 @@ func sendUDPPayload(a Attachment, id uint64, payload []byte) {
 func (u *udpSocket) Receive(ctx context.Context) ([]byte, string, error) {
 	select {
 	case p := <-u.in:
+		u.refill()
 		return p.b, p.from, nil
 	case <-u.done:
 		return nil, "", errUDPClosed
@@ -381,6 +552,7 @@ func (u *udpSocket) Close() error {
 		m.mu.Unlock()
 		return nil
 	}
+	u.discardBacklog()
 	delete(m.socks, u)
 	fs := make([]*udpFlow, 0, len(u.flows))
 	for _, f := range u.flows {
@@ -395,6 +567,13 @@ func (u *udpSocket) Close() error {
 		sendUDPCloses(a, fs)
 	}
 	return nil
+}
+
+func (m *udpFlows) counters() UDPStats {
+	c := &m.fecCounters
+	return UDPStats{QueueDrops: m.drops.Load(), FECRepairs: c.RepairsSent.Load(), FECRetransmits: c.Retransmits.Load(),
+		FECRecovered: c.Recovered.Load(), FECSplit: m.fecSplit.Load(), FECGateOns: m.fecGateOns.Load(),
+		FitDrops: m.fitDrops.Load()}
 }
 
 // lastSend is the time of the last UDP payload sent (Session.active).

@@ -19,6 +19,8 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
 // Carrier Q (ROME-v1 §4.1), lifted from cuven-rome-labclient's dialQ with the Solomon client's quic-go settings:
@@ -27,7 +29,7 @@ import (
 // possible with it, spec §4.4), no transport keepalive (the session keeps the path, spec §5.5).
 //
 // Until edge's server port (E0) brings the spec branch's fork patches (ACK decimation, BBRv1 with the gentle
-// PROBE_RTT), the uplink sends with the fork's BBRv1.
+// PROBE_RTT), the uplink sends with the fork's BBRv1; the experiment up-cc gives it the downlink's choice (upcc.go).
 
 const (
 	quicInitialPacketSize = 1200
@@ -89,6 +91,8 @@ type qCarrier struct {
 	// with another group is closed instead, so verified never closes and Done does. HandshakeComplete returns it:
 	// nothing uses the connection's 1-RTT keys (the session's flows, its exporter) before it.
 	verified chan struct{}
+	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched); nil with sched off.
+	budget *sched.Budget
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -98,13 +102,18 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		InitialPacketSize:          quicInitialPacketSize,
 		EnableDatagrams:            true,
 		MaxIdleTimeout:             quicIdleTimeout,
-		MaxStreamReceiveWindow:     maxReceiveWindow,
+		MaxStreamReceiveWindow:     receiveWindowCap(),
 		MaxConnectionReceiveWindow: quicConnectionWindow,
 		MaxIncomingStreams:         -1,
 		CongestionControlBBR:       true,
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
+	if d, ok := probeCeiling(); ok {
+		// recover-probe (recover.go; quic-go patch 37): a silent path is probed every d while the session has demand.
+		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
+	}
+	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
 	if cfg.Persona {
@@ -143,6 +152,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
+	upSettled := installUpCC(conn)
 	verified := make(chan struct{})
 	if early == nil {
 		// Dial returns after the handshake: check the group before anything else.
@@ -159,11 +169,15 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	}
 	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
 		verified: verified}
+	if exp.On(sched.Switch) {
+		q.budget = sched.NewBudget()
+	}
 	go func() {
 		<-conn.Context().Done()
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
+	startUplinkResume(conn, addr, upSettled) // startup.go: cc-resume, off by default
 	if early != nil {
 		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
 		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
@@ -224,6 +238,11 @@ func (q *qCarrier) Heard() <-chan struct{} {
 	}()
 	return heard
 }
+
+// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
+func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
+func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
+
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
 func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
@@ -246,7 +265,18 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, err
 	}
+	if exp.On("coalesce") {
+		// A DATA frame's header waits for its payload instead of leaving in a packet of its own (quic-go patch 43);
+		// the relay's side is coalesce-relay.
+		str.SetDeferFrameHeaders(true)
+	}
 	s := &qStream{str: str, conn: q.conn, rsp: make(chan response, 1)}
+	// The request's headers are keyed as they go on the wire (lower case), not in net/http's canonical form.
+	if q.budget != nil && len(req.Header[rome.HeaderFlow]) > 0 {
+		// A TCP flow's uplink: interactive first (core/rome/sched). The session's stream keeps quic-go's default
+		// urgency, ahead of every flow.
+		s.pri = q.budget.NewFlow(str.SetPriority)
+	}
 	go func() {
 		rsp, err := str.ReadResponse()
 		s.rsp <- response{rsp, err}
@@ -266,11 +296,32 @@ type qStream struct {
 	rsp  chan response
 	once sync.Once
 	got  response
+	pri  *sched.Flow // nil: not scheduled
 }
 
-func (s *qStream) Read(b []byte) (int, error)  { return s.str.Read(b) }
-func (s *qStream) Write(b []byte) (int, error) { return s.str.Write(b) }
-func (s *qStream) CloseWrite() error           { return s.str.Close() }
+func (s *qStream) Read(b []byte) (int, error) { return s.str.Read(b) }
+
+// Write writes b to the stream. A scheduled flow's bytes are cut at the scheduling classes' bounds, each part
+// leaving with its class's urgency; the flow's write lock serializes the calls.
+func (s *qStream) Write(b []byte) (int, error) {
+	if s.pri == nil {
+		return s.str.Write(b)
+	}
+	total := 0
+	for len(b) > 0 {
+		n := s.pri.Chunk(len(b))
+		s.pri.Before(n)
+		m, err := s.str.Write(b[:n])
+		s.pri.Done()
+		total += m
+		if err != nil {
+			return total, err
+		}
+		b = b[n:]
+	}
+	return total, nil
+}
+func (s *qStream) CloseWrite() error { return s.str.Close() }
 
 func (s *qStream) Response(ctx context.Context) (*http.Response, error) {
 	s.once.Do(func() {

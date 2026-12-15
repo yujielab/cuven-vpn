@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,10 +136,8 @@ type Engine struct {
 	// with HTTPS/3: transportAuto, transportPreferTCP or
 	// transportHTTPS3Only.
 	transport int64
-	// alternateEndpoints is the newline-/comma-separated list of extra numeric "host:port" relay addresses (the
-	// code's "ha" field) for the next start, raced alongside the primary endpoint by the core in every mode.
-	// Empty by default, so the default behaviour is unchanged (SetAlternateEndpoints).
-	alternateEndpoints string
+	// alternateEndpoints are the profile's alternate relay endpoints for the next start (SetAlternateEndpoints).
+	alternateEndpoints []string
 	// tunnelCC is the 隧道拥塞控制 choice for the next start (SetTunnelCC); auto is 自动's state when it is 3.
 	tunnelCC int64
 	auto     ccAuto
@@ -357,6 +356,25 @@ func newEngineTunnelCC() int64 {
 	return defaultTunnelCC
 }
 
+// SetAlternateEndpoints records the Solomon profile's alternate relay endpoints for the next start: numeric
+// "host:port" addresses of the same relay identity and keys (a second IP on the same server, or a second server that
+// shares the key), separated by commas, spaces or newlines. They are used only while 备用服务器地址 is on
+// (实验性功能), and only when the primary endpoint looks IP-blocked; entries that are not numeric are ignored. An
+// empty list (the default) gives none.
+func (e *Engine) SetAlternateEndpoints(list string) error {
+	quiet()
+	alternates := strings.FieldsFunc(list, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.alternateEndpoints = alternates
+	return nil
+}
+
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
 // for other values and once the engine has started.
@@ -372,28 +390,6 @@ func (e *Engine) SetObfuscationLevel(level int64) error {
 	}
 	e.level = cover.Level(level)
 	return nil
-}
-
-// SetAlternateEndpoints records the extra numeric "host:port" relay addresses (the code's "ha" field) for the next
-// start, as a newline-, comma- or space-separated list. They are raced alongside the primary endpoint by the core
-// in every mode, giving multi-address IP-block recovery even for a single pinned-IP (标准/高安全/智能) client. An
-// empty list leaves the default single-endpoint behaviour unchanged. The entries are validated by the wg layer.
-func (e *Engine) SetAlternateEndpoints(list string) error {
-	quiet()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.state != engineIdle {
-		return errEngineUsed
-	}
-	e.alternateEndpoints = list
-	return nil
-}
-
-// alternateEndpointList returns the alternates chosen for the next start.
-func (e *Engine) alternateEndpointList() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.alternateEndpoints
 }
 
 // RelayCoverLevel returns the level the server granted on the current connection: -1 when
@@ -562,15 +558,6 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	return nil
 }
 
-// splitAlternateEndpoints splits a newline-, comma- or space-separated list of "host:port" relay alternates into a
-// slice, dropping empty entries. The wg layer validates each entry (parsePinnedAlternates); an empty string gives
-// no alternates, so the default behaviour is unchanged.
-func splitAlternateEndpoints(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool {
-		return r == '\n' || r == ',' || r == ' ' || r == '\t' || r == '\r'
-	})
-}
-
 // backendSpec is one protocol's backend, ready to open: StartWireGuard's and StartRome's, and a switch's.
 type backendSpec struct {
 	// blockLAN and highSecurity are the flags it runs with (a switch keeps the run's strictest).
@@ -588,7 +575,9 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		p.presharedKey, p.transportKey
 	mtu, blockLAN, highSecurity, https3 := p.mtu, p.blockLAN, p.highSecurity, p.https3
 	serverName, certificatePin, shaping := p.serverName, p.certificatePin, p.shaping
-	alternates := splitAlternateEndpoints(e.alternateEndpointList())
+	e.mu.Lock()
+	alternates := slices.Clone(e.alternateEndpoints)
+	e.mu.Unlock()
 	pin, err := parseCertificatePin(certificatePin)
 	if err != nil {
 		return backendSpec{}, err
@@ -597,7 +586,9 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	if err != nil {
 		return backendSpec{}, err
 	}
-	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: highSecurity, filterInbound: highSecurity}
+	// The mode (solomon_mode.go): mode.high carries 高安全's exclusions; without SetSolomonMode it is highSecurity.
+	mode := effectiveSolomonMode(highSecurity)
+	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: mode.strictPolicy, filterInbound: mode.strictPolicy}
 	carrier := carrierUDP
 	if https3 {
 		carrier = carrierHTTPS3
@@ -609,14 +600,17 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		label = "cuven/wg/https3"
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
-	e.useTicketCaches(caches, highSecurity)
+	e.useTicketCaches(caches, mode.high)
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
-	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
+	tunnelCC, ccChooser := e.tunnelCCConfig(mode.high)
 	applyShaperCost(sizePolicy)
-	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	termOn, termMode := tcpTermConfig(https3, mode.high)
 	flowFair := flowFairQueue.Load()
-	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
+	lossRepair, flowDup := pushLossFeatures(https3, mode.high)
+	// Only 高安全 asks for rc. Legacy 智能 starts have both high and smart set.
+	reliableDownload := https3 && mode.high && !mode.smart && !wg.BuiltinOff("rc")
+	pq := pqForwardConfig(https3, mode)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:           endpoint,
@@ -636,18 +630,36 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			TunnelCC:           tunnelCC,
 			CCChooser:          ccChooser,
 			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
-			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
+			// 智能模式; the mode is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
+			// UDP 加速 (experimental_udpterm.go): only with TCP 加速 in effect, never 优先 TCP; the row or the lab's env.
+			UDPTermination: udpTermConfig(termOn, e.transportPreference()),
 			Mode:           termMode,
+			// The speculative first flight (speculative.go): only with TCP 加速 in effect and the app's word.
+			RelayGrantedSpeculative: speculativeConfig(termOn),
 			// Page-load latency (flowstart_switch.go): flow-start priority, on by default.
 			FlowFairQueue: flowFair,
 			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.
-			LossRepair:      lossRepair,
-			FlowDuplication: flowDup,
+			LossRepair:       lossRepair,
+			FlowDuplication:  flowDup,
+			ReliableDownload: reliableDownload,
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
-			NoACKShape: !ackShapeOn(highSecurity),
+			NoACKShape: !ackShapeOn(mode.high),
+			// 后量子前向安全 (experimental_pqforward.go): built in on HTTPS/3 when the relay grants pqr.
+			PQPresharedKeyRotation: pq.rotation,
+			RawUDPPostQuantum:      pq.rawUDP,
+			PQInCarrierOnly:        pq.inCarrierOnly,
+			PQRotateAlongside:      pq.alongside,
+			PQEarlyIfGranted:       pq.earlyIfGranted,
 		}, int(mtu))
-		return stack, nil, err
+		if err != nil {
+			return stack, nil, err
+		}
+		// CUVEN_R18_PROCS (solomon_procs.go): nil, as before, when unset.
+		if procs := solomonProcsAcquire(); procs != nil {
+			return stack, procs, nil
+		}
+		return stack, nil, nil
 	}}, nil
 }
 

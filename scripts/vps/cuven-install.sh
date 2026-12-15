@@ -232,16 +232,32 @@ valid_exit_addresses() {
     done
 }
 
-# valid_extra_addresses accepts one or two comma-separated numeric IP addresses: the code's "ha" alternates for
-# multi-address IP-block failover. They need not differ in family (two IPv4 relays are fine); the payload encoder
-# checks that each is distinct from the host and one another.
+# valid_extra_addresses accepts one or two comma-separated numeric IP addresses, distinct, that a client can dial:
+# the relay's alternate addresses (备用服务器地址), sent inside the tunnel (-alternate-endpoint), never in codes. They
+# need not differ in family (two IPv4 relays are fine). The whole value is checked before it is split (security
+# review L11): no space, newline or other character outside an address, so nothing else reaches the settings file.
 valid_extra_addresses() {
-    local list=$1 address count=0
-    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
-    for address in ${list//,/ }; do
+    local list=$1 address seen=, parts
+    [[ $list =~ ^[0-9A-Fa-f:.]+(,[0-9A-Fa-f:.]+)?$ ]] || return 1
+    IFS=, read -ra parts <<<"$list"
+    ((${#parts[@]} >= 1 && ${#parts[@]} <= 2)) || return 1
+    for address in "${parts[@]}"; do
         valid_ip "$address" || return 1
-        ((count++ < 2)) || return 1
+        dialable_ip "$address" || return 1
+        [[ $seen != *",${address,,},"* ]] || return 1
+        seen+=${address,,},
     done
+}
+
+# dialable_ip refuses the addresses no client can reach a relay at: unspecified, loopback, multicast, link-local
+# and broadcast (the address is valid_ip already).
+dialable_ip() {
+    local a=${1,,}
+    if valid_ipv4 "$a"; then
+        [[ ! $a =~ ^(0|127)\. && ! $a =~ ^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\. && ! $a =~ ^169\.254\. ]]
+        return
+    fi
+    [[ ! $a =~ ^(0*:)*:?0*$ && ! $a =~ ^(0*:)*:?0*1$ && ! $a =~ ^ff && ! $a =~ ^fe[89ab][0-9a-f]?: && ! $a =~ ^::ffff: ]]
 }
 
 # exit_address_for prints the exit address of a family (4 or 6) from the list
@@ -271,7 +287,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_UDP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -286,7 +302,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | udp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -326,6 +342,7 @@ load_settings() {
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
+        udp_termination) S_UDP_TERM=$value ;;
         early_data) S_EARLY_DATA=$value ;;
         default_site) S_DEFAULT_SITE=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
@@ -504,6 +521,33 @@ verify_release() {
 
 # END SHARED HELPERS
 
+# auto_extra_address prints one usable global address of this host to advertise as a relay alternate (备用服务器地址,
+# IP-block by default): a global IPv6 distinct from the primary if there is one, else a second global IPv4. It
+# prints nothing (returns 1) when the host has no usable second address, so the caller degrades to none. $1 is the
+# primary --host, which is never chosen. Loopback, link-local, ULA and other non-global scopes are excluded by
+# `scope global`; dialable_ip drops anything a client cannot reach.
+auto_extra_address() {
+    local primary=${1,,} family line fields addr
+    # Only auto-provision when the primary is itself a global address of this host, so the address we pick is
+    # genuinely a SECOND address and not the host's only one behind a NAT or a resolved name. Operators whose
+    # --host is not a local address use --extra-address by hand.
+    host_has_address "$primary" || return 1
+    for family in -6 -4; do
+        while IFS= read -r line; do
+            read -r -a fields <<<"$line"
+            [[ ${#fields[@]} -ge 4 ]] || continue
+            addr=${fields[3]%/*}
+            [[ ${addr,,} != "$primary" ]] || continue
+            if ! valid_ip "$addr" || ! dialable_ip "$addr"; then
+                continue
+            fi
+            printf '%s\n' "$addr"
+            return 0
+        done < <(ip -o "$family" addr show scope global 2>/dev/null || true)
+    done
+    return 1
+}
+
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
 # relay's -hop-prefix accepts. It mirrors flags_hop.go's parseHopPrefix, a little
 # stricter: global unicast in 2000::/3 (which leaves out ULA, link-local, NAT64,
@@ -631,17 +675,24 @@ Options:
                     server, not --host
   --no-exit-address traffic leaves from the entry address again
   --extra-address A[,A2]
-                    embed one or two extra numeric relay addresses in every
-                    code ("ha"), which the client races alongside --host for
-                    fast recovery if --host is IP-blocked. Unlike --exit-address
+                    one or two alternate numeric addresses of this relay that
+                    connected devices fail over to if --host is IP-blocked.
+                    They are sent inside the tunnel after a device's first
+                    connect, never written into codes. Unlike --exit-address
                     these may be on other hosts (a second relay sharing the
-                    code's keys), so they are not checked against this server.
-                    Reissue codes after changing this (cuvenctl code show)
-  --no-extra-address  drop the stored extra addresses
-  --pq-psk          experimental: let clients with 后量子前向安全 rotate
-                    their WireGuard pre-shared key with ML-KEM-768 (off by
-                    default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field). The rotation rides the
+                    keys and certificate), so they are not checked against
+                    this server. With neither this nor --no-extra-address, and
+                    when --host is a global address of this host, the installer
+                    auto-detects one usable second address (a global IPv6, else
+                    a second global IPv4) and advertises it — IP-block failover
+                    by default; it degrades to none when the host has only one
+  --no-extra-address  advertise no alternates (opt out of auto-detection) and
+                    drop any stored list
+  --pq-psk          let clients rotate their WireGuard pre-shared key with
+                    ML-KEM-768 (后量子前向安全; on by default for a new
+                    installation, an existing one keeps its setting; it
+                    passed its formal model and fault-injection gates in CI,
+                    not yet in the field). The rotation rides the
                     client's own connection when the relay was built with
                     Go 1.24 or later (release builds are), which negotiates
                     the hybrid X25519MLKEM768 key exchange
@@ -663,6 +714,14 @@ Options:
                     the server's TCP. On by default for new installations;
                     an existing installation keeps its setting
   --no-tcp-termination  turn it off
+  --udp-termination needs --tcp-termination: the relay also sends the UDP
+                    datagrams (DNS excepted) of 标准模式 clients that ask for
+                    it from its own sockets, with loss repair, under an egress
+                    policy and per-client caps. The relay then sees each UDP
+                    flow's destination address, port and datagrams (in its
+                    memory). On by default with TCP termination for a new
+                    installation; a rerun keeps the setting
+  --no-udp-termination  turn it off
   --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
                     reconnects within 10 minutes); the connect request sent in
                     0-RTT has no forward secrecy. On by default for a new
@@ -727,7 +786,7 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_UDP_TERM=0 OPT_NO_UDP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
 OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
@@ -807,7 +866,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --udp-termination | --no-udp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -828,6 +887,8 @@ parse_args() {
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
             --tcp-termination) OPT_TCP_TERM=1 ;;
             --no-tcp-termination) OPT_NO_TCP_TERM=1 ;;
+            --udp-termination) OPT_UDP_TERM=1 ;;
+            --no-udp-termination) OPT_NO_UDP_TERM=1 ;;
             --early-data) OPT_EARLY_DATA=1 ;;
             --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
@@ -918,6 +979,7 @@ parse_args() {
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
     ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
+    ((OPT_UDP_TERM == 0 || OPT_NO_UDP_TERM == 0)) || usage_error "--udp-termination and --no-udp-termination cannot be combined"
     ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     ((OPT_DEFAULT_SITE == 0 || OPT_NO_DEFAULT_SITE == 0)) || usage_error "--default-site and --no-default-site cannot be combined"
@@ -1192,8 +1254,8 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
-    # Multi-address failover alternates embedded in every code as "ha": up to two numeric relay addresses the
-    # client races alongside --host. --no-extra-address clears any stored list.
+    # 备用服务器地址: up to two numeric relay addresses the relay sends to connected devices inside the tunnel
+    # (-alternate-endpoint); codes never carry them. --no-extra-address clears any stored list.
     EXTRA_ADDRESS=${OPT_EXTRA_ADDRESS:-$S_EXTRA_ADDRESS}
     ((OPT_NO_EXTRA_ADDRESS == 0)) || EXTRA_ADDRESS=''
     if [[ -n $OPT_EXTRA_ADDRESS ]]; then
@@ -1201,9 +1263,19 @@ resolve_options() {
             usage_error "--extra-address takes one or two numeric IP addresses, separated by a comma"
         local extra
         for extra in ${OPT_EXTRA_ADDRESS//,/ }; do
-            [[ $extra != "${OPT_HOST:-$S_HOST}" ]] ||
+            [[ ${extra,,} != "${OPT_HOST:-$S_HOST}" ]] ||
                 die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
+    elif [[ -z $EXTRA_ADDRESS ]] && ((OPT_NO_EXTRA_ADDRESS == 0)); then
+        # IP-block by default: with no stored or given alternate, advertise a usable second address of this host
+        # (a global IPv6, else a second global IPv4). The relay sends it inside the tunnel; it never enters a code.
+        # Degrades cleanly to none when the host has only one global address. --no-extra-address opts out.
+        EXTRA_ADDRESS=$(auto_extra_address "${OPT_HOST:-$S_HOST}" || true)
+        if [[ -n $EXTRA_ADDRESS ]] && ! valid_extra_addresses "$EXTRA_ADDRESS"; then
+            EXTRA_ADDRESS=''
+        fi
+        [[ -z $EXTRA_ADDRESS ]] ||
+            log "备用服务器地址: advertising this host's second address $EXTRA_ADDRESS as a relay alternate (--no-extra-address to disable)"
     fi
     DEFAULT_SITE=$S_DEFAULT_SITE
     ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
@@ -1251,6 +1323,9 @@ resolve_options() {
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
+    # 后量子前向安全 is built into the clients (they rotate when the relay grants pqr): a new install offers it;
+    # an existing install keeps its saved choice. --no-pq-psk turns it off.
+    ((HAVE_PREVIOUS || OPT_NO_PQ_PSK || !PQ_PSK_GATE)) || PQ_PSK=1
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
         PQ_PSK=1
@@ -1269,7 +1344,7 @@ resolve_options() {
     ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0 UDP_TERM_DEFAULTED=0
     TCP_TERM_DEFAULTED=0
     if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
         TCP_TERM=1 TCP_TERM_DEFAULTED=1
@@ -1281,6 +1356,17 @@ resolve_options() {
     fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
+    # UDP-TERM (docs/design/UDP-TERM.md): built into 标准 with TCP-TERM (lead, SGT 12/9). A new install turns it
+    # on with TCP-TERM, with its loss repair; an existing install keeps its saved choice. --no-udp-termination
+    # turns it off.
+    if ((!HAVE_PREVIOUS && TCP_TERM && !OPT_NO_UDP_TERM && !OPT_UDP_TERM)); then
+        UDP_TERM=1 UDP_TERM_DEFAULTED=1
+    fi
+    ((OPT_UDP_TERM == 0)) || UDP_TERM=1
+    ((OPT_NO_UDP_TERM == 0)) || UDP_TERM=0
+    # UDP-TERM follows TCP-TERM unless asked for by name: turning TCP-TERM off turns it off too.
+    ((TCP_TERM || OPT_UDP_TERM)) || UDP_TERM=0
+    ((UDP_TERM == 0 || TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
     ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
@@ -1630,7 +1716,7 @@ write_settings() {
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
-        printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
+        printf 'exit_address=%s\ntcp_termination=%s\nudp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$UDP_TERM" "$EARLY_DATA"
         printf 'extra_address=%s\n' "$EXTRA_ADDRESS"
         printf 'rome=%s\nrome_offered=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_OFFERED" "$ROME_0RTT" "$ROME_TURBO"
         printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
@@ -1960,9 +2046,18 @@ check_relay_features() {
     if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
         warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
+    fi
+    if ((UDP_TERM && UDP_TERM_DEFAULTED)) && ! relay_has_flag udp-termination "$1"; then
+        warn "this relay build has no -udp-termination; UDP termination stays off (update the relay to turn it on)"
+        UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+        return 1
+    fi
+    if ((UDP_TERM)) && ! relay_has_flag udp-termination "$1"; then
+        log "error: this relay build has no -udp-termination; update it or pass --no-udp-termination"
         return 1
     fi
     if ((EARLY_DATA && EARLY_DATA_DEFAULTED)) && ! relay_has_flag early-data "$1"; then
@@ -2271,11 +2366,21 @@ write_unit() {
         ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
         warn "TCP termination needs -https3 and a loopback upstream; it stays off"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
             die "--tcp-termination needs -https3 and a loopback upstream"
         arguments+=" -tcp-termination"
+    fi
+    # UDP-TERM is offered only together with TCP-TERM (the relay withdraws it otherwise).
+    if ((UDP_TERM)); then
+        ((TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
+        arguments+=" -udp-termination"
+        # Its loss repair (NEG ufec) goes with it, on builds that have it.
+        if relay_has_flag udp-termination-fec; then
+            arguments+=" -udp-termination-fec"
+        fi
     fi
     # The relay's -early-data defaults on in newer builds, so "off" is passed
     # explicitly to any build that has the flag.
@@ -2313,6 +2418,22 @@ EOF
             arguments+=" -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock"
         else
             warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
+        fi
+    fi
+    # 备用服务器地址: the alternates go to connected devices inside the tunnel, on this relay's port.
+    if [[ -n $EXTRA_ADDRESS ]]; then
+        if relay_has_flag alternate-endpoint; then
+            local extra extras
+            IFS=, read -ra extras <<<"$EXTRA_ADDRESS"
+            for extra in "${extras[@]}"; do
+                if [[ $extra == *:* ]]; then
+                    arguments+=" -alternate-endpoint [$extra]:$PORT"
+                else
+                    arguments+=" -alternate-endpoint $extra:$PORT"
+                fi
+            done
+        else
+            warn "this relay build has no -alternate-endpoint; --extra-address takes effect after an update"
         fi
     fi
     # Entry/exit split: the WireGuard path's SNAT is cuvenctl firewall-up's; the
@@ -2744,6 +2865,11 @@ main() {
         log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."
         warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
         warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
+    fi
+    if ((UDP_TERM)); then
+        log "UDP termination (experimental): on for clients that ask for it (标准模式 only); --no-udp-termination turns it off."
+        warn "中继会看到经它终结的 UDP 流的目的地址、端口和数据报（在进程内存中），目的地看到服务器的 UDP。"
+        warn "the relay sees the destination address, port and datagrams of each UDP flow it terminates (in its process memory), and destinations see the server's UDP."
     fi
     if ((EARLY_DATA)); then
         log "0-RTT for 快速恢复连接 (experimental): on; --no-early-data turns it off."

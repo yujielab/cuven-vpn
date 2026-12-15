@@ -24,7 +24,6 @@ type payloadOptions struct {
 	pin              string
 	name             string
 	addresses        stringList
-	altHosts         stringList
 	serverPublicKey  string
 	privateKeyFile   string
 	presharedKeyFile string
@@ -38,7 +37,6 @@ func (o *payloadOptions) register(flags *flag.FlagSet) {
 	flags.StringVar(&o.pin, "payload-pin", "", "with -client-payload or -rome-new-user, the relay certificate pin that -print-pin prints")
 	flags.StringVar(&o.name, "payload-name", "", "with -client-payload, an optional display name of up to 32 characters from A-Z a-z 0-9 . _ -; with -rome-new-user, the required display name of up to 64 characters")
 	flags.Var(&o.addresses, "payload-address", "with -client-payload, a client tunnel address ip/prefix (repeatable, at most one IPv4 and one IPv6)")
-	flags.Var(&o.altHosts, "payload-alt-host", "with -client-payload, an additional numeric relay address for multi-address failover, embedded as \"ha\" (repeatable, at most two)")
 	flags.StringVar(&o.serverPublicKey, "payload-server-public-key", "", "with -client-payload, the server's WireGuard public key")
 	flags.StringVar(&o.privateKeyFile, "payload-private-key-file", "", "with -client-payload, a file holding the client's WireGuard private key")
 	flags.StringVar(&o.presharedKeyFile, "payload-preshared-key-file", "", "with -client-payload, an optional file holding the WireGuard preshared key")
@@ -49,7 +47,6 @@ func (o *payloadOptions) register(flags *flag.FlagSet) {
 var payloadFlags = map[string]string{
 	"n":   "-payload-name",
 	"h":   "-payload-host",
-	"ha":  "-payload-alt-host",
 	"p":   "-payload-port",
 	"sni": "-payload-sni",
 	"pin": "-payload-pin",
@@ -84,7 +81,6 @@ func writeClientPayload(opts payloadOptions, w io.Writer) error {
 		Type:           cuvenpayload.TypeWireGuard,
 		Name:           opts.name,
 		Host:           opts.host,
-		HostAlternates: opts.altHosts,
 		Port:           opts.port,
 		ServerName:     opts.serverName,
 		CertificatePin: opts.pin,

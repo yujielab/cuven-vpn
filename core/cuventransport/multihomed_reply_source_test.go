@@ -8,21 +8,21 @@ import (
 	"testing"
 	"time"
 
-	quic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go"
 )
 
-// TestMultiHomedRelayReplySourceQUIC (R18 stealth / IP-block area 2): a relay bound to a WILDCARD UDP socket owns
-// every local address; when a client dials one of them (here 127.0.0.2, a non-default loopback address), the relay
-// must reply FROM that address, or the client — whose socket expects packets from 127.0.0.2 — never receives the
-// handshake. This is the reply-source assumption behind multi-address failover to one multi-homed relay (lead
-// re-check (4)). A successful QUIC handshake dialing 127.0.0.2 against a wildcard server proves quic-go's
-// IP_PKTINFO path (internal/udp/conn_oob.go) replies from the dialed address.
+// TestMultiHomedRelayReplySourceQUIC (R20 / 备用服务器地址): a relay bound to a WILDCARD UDP socket owns every local
+// address; when a client dials one of them (here 127.0.0.2, a non-default loopback address), the relay must reply
+// FROM that address, or the client — whose socket expects packets from 127.0.0.2 — never receives the handshake.
+// This is the reply-source assumption behind failing over to a second address of one multi-homed relay. A
+// successful QUIC handshake dialing 127.0.0.2 against a wildcard server proves quic-go's IP_PKTINFO path replies
+// from the dialed address.
 func TestMultiHomedRelayReplySourceQUIC(t *testing.T) {
 	cert := newTestCertificate(t)
 	serverTLS := cert.server.Clone()
 	serverTLS.NextProtos = []string{"cuven-reply-test"}
 
-	wild, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}) // 0.0.0.0: owns 127.0.0.1 and 127.0.0.2
+	wild, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}) // 0.0.0.0 owns 127.0.0.1 and 127.0.0.2
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestMultiHomedRelayReplySourceQUIC(t *testing.T) {
 				}
 				buf := make([]byte, 4)
 				if _, err := io.ReadFull(st, buf); err == nil {
-					st.Write(buf) // echo
+					st.Write(buf)
 				}
 				st.Close()
 			}()
@@ -78,14 +78,12 @@ func TestMultiHomedRelayReplySourceQUIC(t *testing.T) {
 			if _, err := io.ReadFull(st, buf); err != nil || string(buf) != "ping" {
 				t.Fatalf("echo via %s: %q %v", host, buf, err)
 			}
-			t.Logf("QUIC reply-source OK: handshake + echo dialing %s against a wildcard server", host)
 		})
 	}
 }
 
 // TestMultiHomedRelayReplySourceTCP confirms the TCP decoy carrier: a wildcard TCP listener serves a client dialing
-// 127.0.0.2, and replies come from the accepted socket's local address inherently (TCP is connection-oriented, so
-// reply-source is never in question — this just confirms the wildcard listener accepts on the non-default address).
+// 127.0.0.2 and replies from the accepted socket's local address inherently (TCP is connection-oriented).
 func TestMultiHomedRelayReplySourceTCP(t *testing.T) {
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {

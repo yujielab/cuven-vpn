@@ -92,6 +92,13 @@ congestion control; and the relay's own TCP to the destination runs on the serve
     stream gets no growth, never a refusal.
   - Global: at most min(`-max-peers` × 128, `carrierWindowBudget()` / 64 KiB) streams. 64 KiB is the copy buffers
     (32 KiB per direction, pooled). At the cap the relay refuses with 503, and the SYN falls back to WireGuard (tested).
+  - A per-session share of the global cap (relay v0.2.2). Without it, five or six busy devices could hold every place,
+    and every other device's new connections got 503.
+    - The share is the cap divided among the sessions holding streams, the asking session included.
+    - Below the cap, a session may hold more than its share.
+    - At the cap, a session below its share is not refused. The session holding the most streams, which is above its
+      share, has its longest-idle stream closed, and the newcomer takes that place.
+    - At the cap, a session already holding its share is refused with 503.
   - A session whose 128 slots are all held by idle streams gets its longest-idle stream closed, not a refusal.
   - Kernel socket buffers stay within the existing 16 MiB sysctl limits.
 - **Backpressure.** Every hop is flow controlled, and the relay writes only what the next hop accepts:

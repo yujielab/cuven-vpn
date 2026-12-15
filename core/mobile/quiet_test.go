@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/internal/quiet/quiettest"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // TestQuietAtEveryEntry checks DESIGN13 H1 for CuvenCore: every exported entry begins with quiet(), and after each
@@ -12,10 +13,14 @@ import (
 func TestQuietAtEveryEntry(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	savedHint, savedNetwork, savedCost := lastHint.Load(), networkIdentity.Load(), pathCost.Load()
+	// The entries below set process-wide switches; the ones another test reads go back to what they were.
+	savedSpeculative, savedGranted := wg.SpeculativeFirstFlight(), relayGrantedSpeculative.Load()
 	t.Cleanup(func() {
 		lastHint.Store(savedHint)
 		pathCost.Store(savedCost)
 		networkIdentity.Store(savedNetwork)
+		wg.SetSpeculativeFirstFlight(savedSpeculative)
+		relayGrantedSpeculative.Store(savedGranted)
 	})
 	const bypassConfig = `{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`
 	newBypass := func() *Bypass {
@@ -49,10 +54,11 @@ func TestQuietAtEveryEntry(t *testing.T) {
 	t.Cleanup(sharedResolver.Close)
 
 	quiettest.Run(t, ".", map[string]func(){
-		"NewEngine":                    func() { NewEngine().Stop() },
-		"Engine.SetObfuscationLevel":   func() { _ = NewEngine().SetObfuscationLevel(1) },
-		"Engine.SetAlternateEndpoints": func() { _ = NewEngine().SetAlternateEndpoints("") },
-		"Engine.RelayCoverLevel":       func() { engine.RelayCoverLevel() },
+		"NewEngine":                        func() { NewEngine().Stop() },
+		"Engine.SetObfuscationLevel":       func() { _ = NewEngine().SetObfuscationLevel(1) },
+		"Engine.SetAlternateEndpoints":     func() { _ = NewEngine().SetAlternateEndpoints("") },
+		"Engine.LearnedAlternateEndpoints": func() { _, _ = NewEngine().LearnedAlternateEndpoints() },
+		"Engine.RelayCoverLevel":           func() { engine.RelayCoverLevel() },
 		"Engine.SetTransportPreference": func() {
 			_ = NewEngine().SetTransportPreference(transportAuto)
 		},
@@ -74,12 +80,19 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetCarrierSwitch":            func() { SetCarrierSwitch(true, true) },
 		"SetFlowFairQueue":            func() { SetFlowFairQueue(true) },
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
-		"Engine.PathAtRisk":           func() { engine.PathAtRisk() },
-		"SetIdleQuiet":                func() { SetIdleQuiet(true) },
-		"SetSleepTrim":                func() { SetSleepTrim(true) },
-		"Engine.NetworkChanged":       func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
-		"Engine.PathCostChanged":      func() { engine.PathCostChanged(0) },
-		"Engine.SetTunnelCC":          func() { _ = NewEngine().SetTunnelCC(0) },
+		"SetTCPTermEarlyWindow":       func() { SetTCPTermEarlyWindow(true) },
+		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
+		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
+		"SetSolomonMode":              func() { _ = SetSolomonMode("") },
+		"Engine.RelayGrantedSpeculative": func() {
+			engine.RelayGrantedSpeculative()
+		},
+		"Engine.PathAtRisk":      func() { engine.PathAtRisk() },
+		"SetIdleQuiet":           func() { SetIdleQuiet(true) },
+		"SetSleepTrim":           func() { SetSleepTrim(true) },
+		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
@@ -92,6 +105,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.SwitchProtocol":     func() { _ = engine.SwitchProtocol("x") },
 		"Engine.ProtocolState":      func() { _ = engine.ProtocolState() },
 		"RomeLinkSummary":           func() { _, _ = RomeLinkSummary("") },
+		"SetRomeExperiments":        func() { SetRomeExperiments("") },
 		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
 		"GCArmStats":                func() { _ = GCArmStats() },
 		"LastPanic":                 func() { _ = LastPanic() },
@@ -127,6 +141,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Shield.Close":        func() { newShield().Close() },
 		"Shield.ServicesJSON": func() { newShield().ServicesJSON() },
 		"TrackerServicesJSON": func() { TrackerServicesJSON() },
+		"TunnelMTU":           func() { TunnelMTU(ProtocolRome) },
 
 		"NewLeakCheck":               func() { _, _ = NewLeakCheck("not json") },
 		"LeakCheck.Control":          func() { (&LeakCheck{closed: true}).Control() },

@@ -18,12 +18,10 @@ import (
 
 // Server is what a code's payload says about the server.
 type Server struct {
-	Host string
-	// HostAlternates are up to two additional numeric relay addresses embedded as "ha" for multi-address failover.
-	HostAlternates []string
-	Port           int
-	ServerName     string
-	Pin            string
+	Host       string
+	Port       int
+	ServerName string
+	Pin        string
 	// RomeLink is the optional ROME1: link of the code's own Rome user,
 	// embedded as "r" so that one code imports both Solomon and Rome.
 	RomeLink string
@@ -155,7 +153,7 @@ func (s *Store) payload(st *state, c *code, server Server) (string, error) {
 	}
 	text, err := cuvenpayload.EncodeEnroll(cuvenpayload.EnrollPayload{
 		Version: cuvenpayload.Version, Type: cuvenpayload.TypeEnroll, Name: c.name,
-		Host: server.Host, HostAlternates: server.HostAlternates, Port: server.Port, ServerName: server.ServerName, CertificatePin: server.Pin,
+		Host: server.Host, Port: server.Port, ServerName: server.ServerName, CertificatePin: server.Pin,
 		CodeSecret: base64.StdEncoding.EncodeToString(c.secret), PeerPublicKey: base64.StdEncoding.EncodeToString(public),
 		RomeLink: server.RomeLink,
 	})

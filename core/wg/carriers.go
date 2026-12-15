@@ -142,6 +142,10 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// gap holds WireGuard data messages sent while no carrier is current (gap_hold.go; EnableGapHold).
+	gap gapHold
+	// demandAt is when touchProbeDemand last passed its throttle (Unix nanoseconds; outage_recover.go).
+	demandAt atomic.Int64
 	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
 	flowFair bool
 	// recentCopies remembers the latest received transport messages, so the relay's LOSSY-E copies are not taken
@@ -149,6 +153,10 @@ type carrierManager struct {
 	recentCopies dupSeen
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
+	// flightWritten, with the speculative first flight (tcpterm_speculative.go), is closed when the tunnel's first
+	// HTTPS/3 CONNECT-UDP request has been written; nil otherwise.
+	flightWritten     chan struct{}
+	flightWrittenOnce sync.Once
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
 	addressRace bool
 	// sequentialCarriers starts a carrier only after the one before it failed (Config.SequentialCarriers): no two
@@ -159,9 +167,9 @@ type carrierManager struct {
 	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
 	ipBlocked    atomic.Bool
 	endpointSpec string
-	// pinned are numeric relay alternates from the code's "ha" field. They are always kept in m.endpoints, even
-	// when a reconnect re-resolves endpointSpec, so a poisoned or empty lookup cannot drop them (DNS hardening).
-	pinned  []netip.AddrPort
+	// alt is 备用服务器地址's state (alternates.go): the profile's alternate relay endpoints, empty unless
+	// EnableAlternateRelays was on at Open.
+	alt     alternateState
 	allowed [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
 	// with and the supervisor returns to.
@@ -169,7 +177,11 @@ type carrierManager struct {
 	dial      carrierDialers
 	caches    *SessionCaches
 	health    healthConfig
-	obf       *clientObfuscation
+	// fast are the fast throttle path's parameters (throttle_fast.go).
+	fast fastParams
+	// fastOverride turns the fast path on for this manager alone (tests).
+	fastOverride bool
+	obf          *clientObfuscation
 	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
 	// its grant memory.
 	opening *openingScheduler
@@ -203,7 +215,9 @@ type carrierManager struct {
 	rescues atomic.Int64
 	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
 	pathDebounced atomic.Int64
-	fallbacks     atomic.Int64
+	// pathProbes counts the path events passed to the carrier as a probe request (outage_recover.go probePathEvent).
+	pathProbes atomic.Int64
+	fallbacks  atomic.Int64
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
@@ -268,6 +282,8 @@ type carrierManager struct {
 	throttleView atomic.Pointer[ThrottleView]
 	// pref is the mid-session carrier preference (carrier_switch.go, R17).
 	pref carrierPref
+	// hib is idle hibernation (carriers_hibernate.go, R18 prototype, default off).
+	hib hibernateState
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -279,7 +295,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
-		fecQueue:     make(chan []byte, fecRecovered),
+		fecQueue:     make(chan []byte, fecQueueSize()),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -290,8 +306,10 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
+		fast:         fastDefaults,
 	}
 	m.pref.ch = make(chan struct{}, 1)
+	m.hib.wakeCh = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
@@ -479,6 +497,11 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 		if count == 0 {
 			select {
 			case item = <-m.sink:
+			case msg := <-m.fecQueue: // a release by the FEC session's timer (ordered repair) with nothing arriving
+				sizes[count] = copy(packets[count], msg)
+				endpoints[count] = endpoint
+				count++
+				continue
 			case <-closed:
 				return 0, net.ErrClosed
 			}
@@ -546,6 +569,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	switch kind {
 	case cuventransport.Data:
+		if testDropReceived != nil && testDropReceived(payload) {
+			return 0, false // a test's lost datagram
+		}
 		if isWireGuardResponse(payload) {
 			m.noteResponse(payload)
 		}
@@ -565,6 +591,10 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	return 0, false
 }
+
+// testDropReceived, set only by tests before a tunnel opens, loses the received messages it returns true for, as a
+// lossy path loses their datagrams.
+var testDropReceived func(payload []byte) bool
 
 func (m *carrierManager) ack(token []byte) {
 	if len(token) != cuventransport.TokenSize {
@@ -664,6 +694,12 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 		// envelope whose WireGuard message is transport data with content (type
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
+		// R18 reliable carriage (reliable.go): a Data message longer than ReliableMinMessage rides the request stream
+		// of a carrier granted rc; everything else (bare ACKs, probes, keepalives) stays a DATAGRAM.
+		if rw, ok := ac.conn.(reliableWriter); ok && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() &&
+			rw.writeReliable(envelope, tag) {
+			return m.sentFramed(kind, payload, len(envelope), ac.codec.Overhead(), copied)
+		}
 		write := ac.conn.writePacket
 		if w, ok := ac.conn.(bypassEligibleWriter); ok && eligible {
 			write = w.writeBypassEligible
@@ -689,7 +725,11 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		m.watchdog.NoteSend()
 	}
 	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
-	active := m.idle.noteSend(now, !copied && kind == cuventransport.Data && isWireGuardTransportData(payload))
+	inner := !copied && kind == cuventransport.Data && isWireGuardTransportData(payload)
+	active := m.idle.noteSend(now, inner)
+	if inner {
+		m.touchProbeDemand(now) // 断网快速恢复 (outage_recover.go): at most once a second
+	}
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
@@ -724,6 +764,9 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 		}
 	}
 	for i, data := range buffers {
+		if m.hibernateHoldMessage(data) { // R18 prototype: no carrier while hibernated
+			continue
+		}
 		if m.obf.holdData(data) {
 			continue
 		}
@@ -744,11 +787,23 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 func (m *carrierManager) sendData(payload []byte) { m.sendDataTagged(payload, sendq.Tag{}) }
 
 func (m *carrierManager) sendDataTagged(payload []byte, tag sendq.Tag) {
-	m.sendDataOn(m.current.Load(), payload, tag)
+	ac := m.current.Load()
+	if ac == nil && gapHoldOn.Load() && !m.isClosed() && m.gap.hold(payload, tag, time.Now()) {
+		// Held for the next carrier (gap_hold.go). A carrier installed since the Load may have flushed already: send
+		// what is held on it now.
+		if ac := m.current.Load(); ac != nil {
+			m.flushGapHold(ac)
+		}
+		return
+	}
+	m.sendDataOn(ac, payload, tag)
 }
 
 // sendDataOn is sendDataTagged on ac.
 func (m *carrierManager) sendDataOn(ac *activeCarrier, payload []byte, tag sendq.Tag) {
+	if hibDebug && len(payload) >= 4 {
+		dbg("%p wg out type=%d len=%d ac=%p", m, payload[0], len(payload), ac)
+	}
 	wire, framing, err := m.sendFramedTagged(ac, cuventransport.Data, payload, tag)
 	if err != nil {
 		return
@@ -762,8 +817,24 @@ func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
 	if ac == nil {
 		return 0, false
 	}
+	asData := max(dataLen, len(body))
+	if ac.fec != nil && ac.fec.SendCover(asData) {
+		// P6: numbered as a Data message of its size would be (cuventransport/fec_cover.go)
+		now := time.Now()
+		m.lastAct.Store(now.UnixNano())
+		m.idle.noteSend(now, false)
+		return asData + envelopeOverhead + cuventransport.SeqDataHeader, true
+	}
 	envelope, err := ac.codec.SealCover(cuventransport.ClientToServer, body, dataLen, ac.conn.maxEnvelope())
-	if err != nil || !ac.conn.writeCover(envelope) {
+	if err != nil {
+		return 0, false
+	}
+	write := ac.conn.writeCover
+	if w, ok := ac.conn.(interface{ writeCoverAs([]byte, int) bool }); ok {
+		// P6: the path a data envelope of its size takes (cuventransport/reliable_carriage.go)
+		write = func(e []byte) bool { return w.writeCoverAs(e, asData) }
+	}
+	if !write(envelope) {
 		return 0, false
 	}
 	now := time.Now()
@@ -898,6 +969,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		m.curve.Store(uint32(stats.keyExchange))
 	}
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
+	m.learnAlternates(ac.conn.relayFeatures()) // 备用服务器地址, delivered inside the tunnel (alternates.go)
 	m.noteChange()
 	m.freshAt.Store(time.Now().UnixNano())
 	m.installedAt.Store(time.Now().UnixNano())
@@ -917,6 +989,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		// shutdown ran meanwhile and missed the new carrier.
 		m.retire(ac, 0)
 	}
+	m.flushGapHold(ac) // data sent while there was no carrier (gap_hold.go), before anything the install sends
 	previous := m.lastKind
 	if old != nil {
 		previous = old.conn.kind()
@@ -1005,6 +1078,7 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	if !m.reachable(h) {
 		return false
 	}
+	m.probePathEvent() // outage_recover.go: the OS says a network is available
 	if known && old.SameInterface(h) {
 		if old.Network != h.Network {
 			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,
@@ -1068,6 +1142,7 @@ func (m *carrierManager) shutdown() {
 		// finalizers never run and the device, this manager and the Tunnel
 		// are never freed (TestTunnelCollectedAfterClose).
 		m.peerKeepalive.Store(nil)
+		m.hib.setKeepalive.Store(nil) // the same cycle through dev (carriers_hibernate.go)
 	})
 }
 

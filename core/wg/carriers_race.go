@@ -93,23 +93,46 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 	return ac, err
 }
 
-// resolveAndMerge re-resolves the primary endpoint on a reconnect and MERGES the result with the pinned alternates
-// and the last-known-good set, never replacing it. The lookup is time-bounded so a hanging DNS answer cannot stall
-// failover, and a poisoned or empty answer cannot drop a working endpoint (DNS hardening, lead re-check (3)).
+// endpointResolveTimeout bounds a reconnect's re-resolution of the primary endpoint so a hanging DNS answer cannot
+// stall failover; the last-known-good primary addresses and the alternates (m.alt) remain usable meanwhile.
+const endpointResolveTimeout = 5 * time.Second
+
+// maxPrimaryEndpoints caps the primary resolved set after a merge (resolveEndpoints itself returns at most 3).
+const maxPrimaryEndpoints = 4
+
+// resolveAndMerge re-resolves the primary endpoint on a reconnect and MERGES the result with the last-known-good
+// set instead of replacing it, so a poisoned, empty or hanging lookup cannot drop a working primary address (the
+// alternates in m.alt are kept separately and are unaffected). The lookup is time-bounded.
 func (m *carrierManager) resolveAndMerge(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(ctx, endpointResolveTimeout)
 	resolved, err := resolveEndpoints(rctx, m.endpointSpec)
 	cancel()
 	if err != nil || len(resolved) == 0 {
-		return
+		return // keep the last-known-good set; an empty/hanging lookup must not wipe it
 	}
 	m.endpointsMu.Lock()
 	defer m.endpointsMu.Unlock()
-	// Freshly resolved first, then the pinned alternates, then the last-known-good set; mergeEndpoints
-	// de-duplicates and caps. Because the pinned alternates are always re-added, a poisoned answer that resolves
-	// to an attacker address merely adds a candidate the race will not reach before the real relay answers.
-	merged := mergeEndpoints(resolved, m.pinned)
-	m.endpoints = mergeEndpoints(merged, m.endpoints)
+	m.endpoints = mergeEndpoints(resolved, m.endpoints)
+}
+
+// mergeEndpoints returns resolved followed by the entries of prior not already present, capped at
+// maxPrimaryEndpoints. Freshly resolved addresses come first, so the race keeps trying them before the carried-over
+// last-known-good ones; a poisoned answer merely adds a candidate the freeze rule and the race route around.
+func mergeEndpoints(resolved, prior []netip.AddrPort) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, maxPrimaryEndpoints)
+	seen := map[netip.AddrPort]bool{}
+	for _, list := range [][]netip.AddrPort{resolved, prior} {
+		for _, ap := range list {
+			if len(out) == maxPrimaryEndpoints {
+				return out
+			}
+			if !seen[ap] {
+				seen[ap] = true
+				out = append(out, ap)
+			}
+		}
+	}
+	return out
 }
 
 func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
@@ -132,6 +155,9 @@ func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, re
 	}
 	// Addresses that froze recently on this network go last (the IP-freeze rule).
 	candidates = m.freezeOrder(hint.Key(), candidates)
+	if alts := m.alternateCandidates(hint, candidates); len(alts) > 0 {
+		return m.connectAlternateRace(ctx, candidates, alts, hint)
+	}
 	if m.addressRace && len(candidates) > 1 {
 		return m.connectRace(ctx, candidates, hint)
 	}

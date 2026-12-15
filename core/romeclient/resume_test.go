@@ -223,8 +223,9 @@ func TestResumeBufferInstalled(t *testing.T) {
 }
 
 // The receive window: ¾ of RESUME_BUFFER, at most 2 MiB; the full 2 MiB when SETTINGS carry no RESUME_BUFFER (nothing
-// is resumable then); no growth before SETTINGS. A session's limit follows the SETTINGS it received.
+// is resumable then); no growth before SETTINGS. An attachment's limit follows the SETTINGS it received.
 func TestStreamWindowLimit(t *testing.T) {
+	withExp(t, "rwin=off") // the built-in rwin raises the 2 MiB cap (TestReceiveWindowSwitch)
 	for _, c := range []struct{ buffer, want uint64 }{
 		{0, maxReceiveWindow}, {1 << 20, 768 << 10}, {2 << 20, 3 << 19}, {8 << 20, maxReceiveWindow},
 	} {
@@ -236,21 +237,21 @@ func TestStreamWindowLimit(t *testing.T) {
 			t.Errorf("RESUME_BUFFER %d: limit %d, want %d", c.buffer, got, c.want)
 		}
 	}
-	s := New(Config{})
-	defer s.Close()
-	if windowAllowed(&s.cfg, 600<<10) {
+	a := new(attachment)
+	cfg := &Config{streamWindow: a.streamWindow}
+	if windowAllowed(cfg, 600<<10) {
 		t.Fatal("a window grew before SETTINGS")
 	}
-	s.windowLimit.Store(streamWindowLimit(rome.Settings{rome.SettingResumeBuffer: 1 << 20}))
-	if windowAllowed(&s.cfg, 700<<10) {
+	a.windowLimit.Store(streamWindowLimit(rome.Settings{rome.SettingResumeBuffer: 1 << 20}))
+	if windowAllowed(cfg, 700<<10) {
 		t.Fatal("a window grew before the SETTINGS flag")
 	}
-	s.settingsSeen.Store(true)
-	if !windowAllowed(&s.cfg, 700<<10) || windowAllowed(&s.cfg, 800<<10) {
-		t.Fatal("the session's limit is not applied")
+	a.settingsSeen.Store(true)
+	if !windowAllowed(cfg, 700<<10) || windowAllowed(cfg, 800<<10) {
+		t.Fatal("the attachment's limit is not applied")
 	}
-	s.windowLimit.Store(streamWindowLimit(rome.Settings{})) // SETTINGS without RESUME_BUFFER
-	if !windowAllowed(&s.cfg, maxReceiveWindow) || windowAllowed(&s.cfg, maxReceiveWindow+1) {
+	a.windowLimit.Store(streamWindowLimit(rome.Settings{})) // SETTINGS without RESUME_BUFFER
+	if !windowAllowed(cfg, maxReceiveWindow) || windowAllowed(cfg, maxReceiveWindow+1) {
 		t.Fatal("no RESUME_BUFFER does not give the full window")
 	}
 	if !windowAllowed(&Config{}, 1<<30) {

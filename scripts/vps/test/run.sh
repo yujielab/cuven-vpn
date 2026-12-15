@@ -632,7 +632,7 @@ test_install_self_signed() {
     expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
     "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
         fail "the relay does not offer split envelopes by default"
@@ -894,7 +894,7 @@ test_domain() {
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
     expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -913,7 +913,7 @@ test_domain() {
     expect_status 1 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --no-domain
     expect_grep 'certificate changes .*Pass --yes' "$env/err"
     expect_status 0 install_cuven --no-domain
-    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
 }
 
@@ -943,7 +943,7 @@ test_wildcard() {
 
     expect_status 0 install_cuven --host 203.0.113.10 --single-device \
         --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
-    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
     expect_no_grep 'tls-cert' "$unit"
     expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
@@ -1031,6 +1031,9 @@ test_tcp_term_default() {
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^ExecStart=.* -upstream 127\.0\.0\.1:51820 .* -tcp-termination( |$)' "$unit"
     expect_grep '^tcp_termination=1$' "$settings"
+    # UDP-TERM and its loss repair come with the TCP-TERM default (built into 标准, SGT 12/9).
+    expect_grep '^ExecStart=.* -tcp-termination -udp-termination -udp-termination-fec( |$)' "$unit"
+    expect_grep '^udp_termination=1$' "$settings"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven
@@ -1126,6 +1129,58 @@ WRAP
     [[ -z $(find "$root/usr/local/bin" -name '.cuven-wg-relay.*') ]] || fail "a refused run left its temporary binary"
     expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" --cuvenctl "$vps/cuvenctl" --yes --early-data
     expect_grep 'no -early-data' "$env/err"
+}
+
+# test_udp_term: --udp-termination (实验性, opt-in) needs --tcp-termination, passes -udp-termination, is kept on
+# rerun, is cleared by --no-udp-termination, shows in cuvenctl status, and is refused by a relay build without it.
+test_udp_term() {
+    new_env udp-term
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 2 install_cuven --udp-termination --no-udp-termination
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 ctl status
+    expect_grep '^udp termination \(experimental\): off$' "$env/out"
+    # Without TCP-TERM: refused, nothing changed.
+    expect_status 1 install_cuven --no-tcp-termination --udp-termination
+    expect_grep 'needs --tcp-termination' "$env/err"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 install_cuven --tcp-termination --udp-termination
+    expect_grep '^ExecStart=.* -tcp-termination -udp-termination( |$)' "$unit"
+    expect_grep 'destination address, port and datagrams' "$env/err"
+    expect_grep '中继会看到经它终结的 UDP 流的目的地址、端口和数据报' "$env/err"
+    expect_grep '^udp_termination=1$' "$settings"
+    expect_status 0 ctl status
+    expect_grep '^udp termination \(experimental\): on$' "$env/out"
+    expect_status 0 install_cuven
+    expect_grep ' -udp-termination( |$)' "$unit"
+    # UDP-TERM follows TCP-TERM: turning TCP-TERM off turns it off too (built into 标准 with TCP-TERM, SGT 12/9).
+    expect_status 0 install_cuven --no-tcp-termination
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 install_cuven --tcp-termination --udp-termination
+    expect_grep ' -udp-termination( |$)' "$unit"
+    expect_status 0 install_cuven --no-udp-termination
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep ' -tcp-termination( |$)' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+
+    # A relay build without the flag: refused before anything changes.
+    cat >"$env/relay-noutm" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -udp-termination( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noutm"
+    cp "$unit" "$env/unit-before"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noutm" --cuvenctl "$vps/cuvenctl" --yes --udp-termination
+    expect_grep 'no -udp-termination' "$env/err"
+    expect_grep '^udp_termination=0$' "$settings"
+    cmp -s "$env/unit-before" "$unit" || fail "a refused run changed the unit"
 }
 
 test_address_detection() {
@@ -1485,7 +1540,7 @@ test_quic_bbr() {
     # A relay build without -quic-cc still gets -bbr.
     old_relay
     expect_status 0 install_old --quic-bbr
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data -flow-duplication$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
 }
 
@@ -1526,7 +1581,7 @@ test_quic_cc() {
     # An older relay build: bbr1 falls back to -bbr; the allow list only warns, and the summary reports what runs.
     old_relay
     expect_status 0 install_old --quic-cc bbr1 --tunnel-cc-allow breaker
-    expect_grep ' -bbr -early-data -flow-duplication$' "$unit"
+    expect_grep ' -bbr -early-data -flow-duplication -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock$' "$unit"
     expect_no_grep 'tunnel-cc-allow breaker' "$unit"
     expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
     expect_no_grep 'downlink controllers clients may ask for' "$env/err"
@@ -1814,8 +1869,8 @@ test_r2() {
     expect_status 2 install_cuven --r2-host 'bad host'
 }
 
-# --pq-psk turns the rotation on (off by default; refused while PQ_PSK_GATE is
-# 0). Turning it off restores the configured pre-shared keys, so no device stays
+# --pq-psk turns the rotation on (on by default for a new install; refused while
+# PQ_PSK_GATE is 0). Turning it off restores the configured pre-shared keys, so no device stays
 # locked out on a rotated key. The helper unit keeps its tmpfs directory.
 test_pq_psk() {
     new_env pq-psk
@@ -1828,10 +1883,15 @@ test_pq_psk() {
     expect_status 1 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain --host 203.0.113.10 \
         --single-device --pq-psk
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
-    # The default stays off.
+    # A new install turns it on (built into the clients); --no-pq-psk turns it off, and a rerun keeps that.
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^pq_psk=1$' "$settings"
+    expect_grep ' -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock' "$unit"
+    expect_status 0 install_cuven --no-pq-psk
     expect_grep '^pq_psk=0$' "$settings"
     expect_no_grep 'pq-psk-rotation' "$unit"
+    expect_status 0 install_cuven
+    expect_grep '^pq_psk=0$' "$settings"
     # --pq-psk turns it on and is kept by later runs.
     expect_status 0 install_cuven --pq-psk
     expect_grep '^pq_psk=1$' "$settings"
@@ -2801,28 +2861,73 @@ test_installer_lock() {
 
 # ---- runner ----------------------------------------------------------------
 
-# test_extra_address checks that --extra-address embeds the "ha" alternates in codes, --no-extra-address drops
-# them, and a non-numeric alternate is refused (R18 multi-pinned-IP).
+# test_extra_address checks that --extra-address reaches the relay as -alternate-endpoint (sent inside the tunnel)
+# and never a code (security review M6), --no-extra-address drops it, and the address checks of L11.
 test_extra_address() {
     new_env extra_address
-    expect_status 0 install_cuven --host 203.0.113.10 --extra-address 198.51.100.7,198.51.100.8 --single-device
+    expect_status 0 install_cuven --host 203.0.113.10 --extra-address 198.51.100.7,2001:db8::7 --single-device
+    expect_grep '^extra_address=198\.51\.100\.7,2001:db8::7$' "$root/etc/cuven/cuven.conf"
+    expect_grep '-alternate-endpoint 198\.51\.100\.7:443 -alternate-endpoint \[2001:db8::7\]:443' \
+        "$root/etc/systemd/system/cuven-relay.service"
     expect_status 0 ctl add-client phone --payload-only
-    local json
-    json=$(decode "$(cat "$env/out")")
-    expect_eq "$(sed -nE 's/.*"ha":\[([^]]*)\].*/\1/p' <<<"$json")" '"198.51.100.7","198.51.100.8"' "payload ha"
-    # Dropping the alternates removes "ha" from new codes.
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "a client code carries alternates"
+    [[ $(decode "$(cat "$env/out")") != *198.51.100.7* ]] || fail "a client code carries an alternate address"
+    expect_status 0 ctl code add office --payload-only
+    [[ $(decode "$(cat "$env/out")") != *198.51.100.7* ]] || fail "an enrolment code carries an alternate address"
     expect_status 0 install_cuven --host 203.0.113.10 --no-extra-address --single-device
-    expect_status 0 ctl add-client phone2 --payload-only
-    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "ha present after --no-extra-address"
-    # A non-numeric alternate is refused at install (exit status 2).
-    expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain \
-        --host 203.0.113.10 --extra-address relay.example.com
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+    # L11: the value is checked whole before it is split; nothing but one or two dialable addresses passes.
+    local bad
+    for bad in 'relay.example.com' ' ' '198.51.100.7 198.51.100.8' '198.51.100.7, 198.51.100.8' '::' '0.0.0.0' \
+        $'198.51.100.7\nextra=1' '198.51.100.7,198.51.100.7' '198.51.100.7,198.51.100.8,198.51.100.9' '127.0.0.1' \
+        'fe80::1' '224.0.0.1' '::ffff:198.51.100.7' '198.51.100.7,' ',198.51.100.7'; do
+        expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain \
+            --host 203.0.113.10 --extra-address "$bad"
+    done
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+}
+
+# test_extra_address_auto: IP-block by default — with no --extra-address, the installer auto-detects a usable
+# second address of this host (IPv6 preferred), advertises it as a relay alternate (-alternate-endpoint, never in a
+# code), degrades cleanly to none, and respects --no-extra-address. Auto-detect runs only when --host is itself a
+# local global address.
+test_extra_address_auto() {
+    new_env extra_auto
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=2001:db8::50$' "$root/etc/cuven/cuven.conf"
+    expect_grep '\-alternate-endpoint \[2001:db8::50\]:443' "$root/etc/systemd/system/cuven-relay.service"
+    expect_status 0 ctl add-client phone --payload-only
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "a code carries alternates after auto-detect (M6)"
+
+    # Opt-out suppresses auto-detect even when a second address exists.
+    new_env extra_auto_optout
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --no-extra-address --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # Only the primary address on the host: degrade cleanly to none.
+    new_env extra_auto_none
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # --host not a local address (NAT or resolved name): no auto-detect, no guesswork.
+    new_env extra_auto_remote
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+    unset STUB_ADDRESS4 STUB_IPV6_GLOBAL
 }
 
 tests=(
-    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address
+    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address test_extra_address_auto
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
-    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_tcp_term_default test_address_detection
+    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_udp_term test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
