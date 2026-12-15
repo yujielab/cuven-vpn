@@ -101,7 +101,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
-                if let engine { keepTickets?(engine) }
+                if let engine { keepTickets?(engine, false) }
                 engine?.setShield(nil)
                 bypass?.setShield(nil)
                 engine?.stop()
@@ -123,7 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             _ = self.session?.engine?.sleep()
             self.mailbox.setAsleep(true)
             completionHandler()
-            self.keepTickets(self.session)
+            self.keepTickets(self.session, carrierUp: false)
         }
     }
 
@@ -821,9 +821,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Keeps the running Cuven Solomon engine's TLS session tickets for the next process (DECISIONS.md
     /// #7), off the state queue. In 高安全模式 the core exports nothing and the item is removed.
-    private func keepTickets(_ session: Session?) {
+    /// `carrierUp`: the session is connected (the keeper also checks the engine has a carrier at the read).
+    private func keepTickets(_ session: Session?, carrierUp: Bool) {
         guard let session, let keep = session.ticketKeeper, let engine = session.engine else { return }
-        worker.async { keep(engine) }
+        worker.async { keep(engine, carrierUp) }
     }
 
     private func activate(_ session: Session, engine: MobileEngine) {
@@ -840,7 +841,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // The relay's tickets follow the handshake: kept a few seconds after it, then at sleep and stop.
         state.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
             guard let self, self.session === session, session.engine === engine else { return }
-            self.keepTickets(session)
+            self.keepTickets(session, carrierUp: session.ready)
         }
     }
 
@@ -1469,7 +1470,7 @@ private final class Session {
 
     /// Saves an engine's session tickets (Cuven Solomon) and resumption state (Cuven Rome), each for
     /// the protocols this server has; the core exports nothing in 高安全模式 and the item goes.
-    var ticketKeeper: ((MobileEngine) -> Void)? {
+    var ticketKeeper: ((MobileEngine, _ carrierUp: Bool) -> Void)? {
         let solomon = current.solomon != nil ? tickets : nil
         let rome = current.romeLink != nil ? romeTickets : nil
         guard solomon != nil || rome != nil else { return nil }
@@ -1478,7 +1479,7 @@ private final class Session {
         let hints = solomonLive ? hints : nil
         let server = current.solomon?.peerPublicKey
         let alternates = solomonLive ? alternates : nil
-        return { engine in
+        return { engine, carrierUp in
             solomon?.save(engine.sessionTickets())
             rome?.save(engine.romeTickets())
             if let alternates {
@@ -1493,10 +1494,16 @@ private final class Session {
                 }
             }
             if let hints {
-                // Read once the carrier is up (5 s after a connect, and at sleep and stop): a speculative start
-                // returns before the server's answer.
+                // Read 5 s after a connect (a speculative start returns before the server's answer), and at sleep
+                // and stop. Only the read after a connect, with the carrier up, may clear a grant the server no
+                // longer gives.
                 let kept = ServerHints.decode(hints.read())
-                if let next = kept.recording(grantedNow: engine.relayGrantedSpeculative(), by: server) {
+                // No carrier while the core redials: its "false" then says nothing about the server. The carrier is
+                // checked on both sides of the read, so a redial between them clears nothing.
+                let carrierBefore = carrierUp && !(engine.stats()?.carrier ?? "").isEmpty
+                let granted = engine.relayGrantedSpeculative()
+                let up = carrierBefore && !granted && !(engine.stats()?.carrier ?? "").isEmpty
+                if let next = kept.recording(grantedNow: granted, carrierUp: up, by: server) {
                     hints.save(next.encoded)
                 }
             }

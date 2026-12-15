@@ -28,18 +28,30 @@ final class ServerHintsTests: XCTestCase {
         XCTAssertFalse(old.granted(by: "serverA"))
     }
 
-    /// What a connect writes: only a new grant, bound to the server; a false answer (no carrier yet, a stop) keeps
-    /// what was kept.
+    /// What a read writes: a new grant, bound to the server; nothing while the answer says nothing (no carrier).
     func testOnlyANewGrantIsRecorded() {
         let none = ServerHints()
-        XCTAssertNil(none.recording(grantedNow: false, by: "serverA"), "no grant: nothing written")
-        let learned = none.recording(grantedNow: true, by: "serverA")
+        XCTAssertNil(none.recording(grantedNow: false, carrierUp: true, by: "serverA"), "no grant: nothing written")
+        let learned = none.recording(grantedNow: true, carrierUp: true, by: "serverA")
         XCTAssertEqual(learned, ServerHints(speculativeGranted: true, server: "serverA"))
-        XCTAssertNil(learned?.recording(grantedNow: true, by: "serverA"), "already kept: nothing written")
-        XCTAssertNil(learned?.recording(grantedNow: false, by: "serverA"), "a false answer never clears a grant")
-        XCTAssertEqual(learned?.recording(grantedNow: true, by: "serverB"),
+        XCTAssertNil(learned?.recording(grantedNow: true, carrierUp: true, by: "serverA"), "already kept: nothing written")
+        XCTAssertEqual(learned?.recording(grantedNow: true, carrierUp: false, by: "serverB"),
                        ServerHints(speculativeGranted: true, server: "serverB"), "a new server's grant replaces it")
-        XCTAssertNil(none.recording(grantedNow: true, by: nil))
+        XCTAssertNil(none.recording(grantedNow: true, carrierUp: true, by: nil))
+    }
+
+    /// A server that stops granting (or another relay in front of the same WireGuard server) loses its grant at the
+    /// next read with the carrier up; a false answer without a carrier (a redial, a stop) keeps it.
+    func testAGrantIsClearedWhenTheServerNoLongerGivesIt() {
+        let kept = ServerHints(speculativeGranted: true, server: "serverA")
+        let cleared = kept.recording(grantedNow: false, carrierUp: true, by: "serverA")
+        XCTAssertEqual(cleared, ServerHints())
+        XCTAssertFalse(cleared?.granted(by: "serverA") ?? true, "the next start no longer speculates")
+        XCTAssertNil(kept.recording(grantedNow: false, carrierUp: false, by: "serverA"),
+                     "no carrier: the answer says nothing, the grant stays")
+        XCTAssertNil(kept.recording(grantedNow: false, carrierUp: true, by: "serverB"),
+                     "another server's refusal leaves nothing to clear for it")
+        XCTAssertNil(kept.recording(grantedNow: false, carrierUp: true, by: nil))
     }
 
     /// The extension arms the core from the kept grant of this start's server, and records the grant with the server.
@@ -53,6 +65,10 @@ final class ServerHintsTests: XCTestCase {
                                 encoding: .utf8)
         XCTAssertTrue(tunnel.contains("MobileSetSpeculativeFirstFlight(true)"))
         XCTAssertTrue(tunnel.contains(".granted(by: connection.solomon?.peerPublicKey)"))
-        XCTAssertTrue(tunnel.contains("kept.recording(grantedNow: engine.relayGrantedSpeculative(), by: server)"))
+        XCTAssertTrue(tunnel.contains("kept.recording(grantedNow: granted, carrierUp: up, by: server)"))
+        // Only the read after a connect may clear; sleep and stop pass false.
+        XCTAssertTrue(tunnel.contains("self.keepTickets(session, carrierUp: session.ready)"))
+        XCTAssertTrue(tunnel.contains("self.keepTickets(self.session, carrierUp: false)"))
+        XCTAssertTrue(tunnel.contains("keepTickets?(engine, false)"))
     }
 }
