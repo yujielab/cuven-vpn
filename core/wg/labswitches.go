@@ -15,6 +15,7 @@ func LabSwitches() map[string]string {
 		"wg.loss-tolerant-cc":         strconv.FormatBool(lossTolerantCC.Load()),
 		"wg.tcp-term-early-window":    strconv.FormatBool(tcpTermEarlyWindow.Load()),
 		"wg.speculative-first-flight": strconv.FormatBool(tcpTermSpeculative.Load()),
+		"wg.spec-shape":               strconv.FormatBool(specShape.Load()),
 		"wg.browser-opening":          strconv.FormatBool(browserOpening.Load()),
 		"wg.browser-flight":           strconv.FormatBool(browserFlight.Load()),
 		"wg.quic-probe-ceiling":       time.Duration(quicProbeCeiling.Load()).String(),

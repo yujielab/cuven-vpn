@@ -163,6 +163,9 @@ type https3Pending struct {
 	resume *carrierResume
 	// flightHold: the browser flight's hold is armed on this connection (patch 55; browser_opening.go).
 	flightHold bool
+	// slot is the browser flight's second datagram once the flight was released (flight_slot.go); nil before, and
+	// without the browser flight.
+	slot *flightSlot
 }
 
 // dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
@@ -589,7 +592,11 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		// no round trip.
 		select {
 		case <-connection.ReleaseFlight(nil):
-			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(connection) })
+			// The flight's second datagram is a slot a speculative stream may take (flight_slot.go); with none
+			// waiting it is the GET-sized PING as before.
+			p.slot = newFlightSlot(connection)
+			slot := p.slot
+			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(slot) })
 		case <-ctx.Done():
 		case <-connection.Context().Done():
 			// Security review L7: a connection that dies during the hold never sends its flight, so the release
