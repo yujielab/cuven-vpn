@@ -1,5 +1,11 @@
 # HANDOFF: R18 throughput track (paused SGT 2026-12-08, by the owner's decision)
 
+> **Corrections (SGT 2026-12-15).** (1) Every h3 figure below against a PROXY row (HY2: "19.2", GE 9.8 vs 2.4, long
+> bursts 5.5 vs 1.7) predates the harness fix 538edd6 and is INVALID: the inner QUIC bypassed the proxy. Canonical,
+> n=10: clean Solomon 14.45 vs HY2-bbr 16.90, Brutal 17.59; 10 % loss 10.36 vs 0.36. Real-time UDP, WireGuard and
+> Solomon rows stand. (2) The prototypes named here are superseded: this branch now carries improve-solomon 79cf13a6
+> plus R20's bounded drain (drainmax=2) and the reactive probe (quic-go patch 48); see docs/research/solomon-builtin.md.
+
 Branch `claude/r18-fable-throughput`, on dev 314acd61. Every prototype is OFF by default (lab switches read from the
 environment); no default changed. Raw data: `core/internal/fieldlab/results/r18-throughput/` (`quick-and-n10.txt`,
 `quick-lowqueue-sweep.txt`, one directory of scorecards per run; `n-rpm-bloated-PARTIAL/` is PARTIAL).
