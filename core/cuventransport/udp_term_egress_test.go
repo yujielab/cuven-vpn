@@ -306,6 +306,8 @@ func TestUDPTermFloodIsolation(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	var sentN, dropped atomic.Int64
+	// The abuser's bound counts from its first datagram.
+	start := time.Now()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -323,7 +325,16 @@ func TestUDPTermFloodIsolation(t *testing.T) {
 			}
 		}
 	}()
-	start := time.Now()
+	// The victim's round trips must run while the abuser is past its caps. On a fast runner they used to finish
+	// before the flooder had spent its burst, so nothing was dropped (CI run 48336679389).
+	for deadline := time.Now().Add(5 * time.Second); dropped.Load() == 0; {
+		if time.Now().After(deadline) {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("abuser never past its caps: sent %d", sentN.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
 	for i := range 200 {
 		if !sent(vflow, []byte("rtt")) {
 			t.Fatalf("victim datagram %d dropped", i)

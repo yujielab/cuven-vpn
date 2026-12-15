@@ -63,22 +63,6 @@ final class HomePresentationTests: XCTestCase {
         XCTAssertNil(connected.subtitle, "the card draws the uptime itself")
     }
 
-    func testSpeedTestAvailability() {
-        XCTAssertEqual(SpeedTestAvailability.make(status: .connected, applying: false, serverName: "东京"),
-                       SpeedTestAvailability(canStart: true, subtitle: "东京"))
-        XCTAssertEqual(SpeedTestAvailability.make(status: .disconnected, applying: false, serverName: "东京"),
-                       SpeedTestAvailability(canStart: true, subtitle: "未连接 · 直连测速"))
-        XCTAssertEqual(SpeedTestAvailability.make(status: .invalid, applying: false, serverName: nil),
-                       SpeedTestAvailability(canStart: true, subtitle: "未连接 · 直连测速"))
-        XCTAssertEqual(SpeedTestAvailability.make(status: .connecting, applying: false, serverName: nil),
-                       SpeedTestAvailability(canStart: false, subtitle: "正在连接，稍后再测"))
-        // Fail-closed reconnect: no test while traffic is blocked.
-        XCTAssertEqual(SpeedTestAvailability.make(status: .reasserting, applying: false, serverName: nil),
-                       SpeedTestAvailability(canStart: false, subtitle: "正在重连，暂不能测速"))
-        XCTAssertFalse(SpeedTestAvailability.make(status: .connected, applying: true, serverName: nil).canStart)
-        XCTAssertFalse(SpeedTestAvailability.make(status: .disconnecting, applying: false, serverName: nil).canStart)
-    }
-
     func testServerRowTexts() throws {
         XCTAssertEqual(ServerLetterTile.letter("东京 1"), "东")
         XCTAssertEqual(ServerLetterTile.letter("  tokyo"), "T")

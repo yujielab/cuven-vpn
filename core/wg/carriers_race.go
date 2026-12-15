@@ -93,13 +93,51 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 	return ac, err
 }
 
+// endpointResolveTimeout bounds a reconnect's re-resolution of the primary endpoint so a hanging DNS answer cannot
+// stall failover; the last-known-good primary addresses and the alternates (m.alt) remain usable meanwhile.
+const endpointResolveTimeout = 5 * time.Second
+
+// maxPrimaryEndpoints caps the primary resolved set after a merge (resolveEndpoints itself returns at most 3).
+const maxPrimaryEndpoints = 4
+
+// resolveAndMerge re-resolves the primary endpoint on a reconnect and MERGES the result with the last-known-good
+// set instead of replacing it, so a poisoned, empty or hanging lookup cannot drop a working primary address (the
+// alternates in m.alt are kept separately and are unaffected). The lookup is time-bounded.
+func (m *carrierManager) resolveAndMerge(ctx context.Context) {
+	rctx, cancel := context.WithTimeout(ctx, endpointResolveTimeout)
+	resolved, err := resolveEndpoints(rctx, m.endpointSpec)
+	cancel()
+	if err != nil || len(resolved) == 0 {
+		return // keep the last-known-good set; an empty/hanging lookup must not wipe it
+	}
+	m.endpointsMu.Lock()
+	defer m.endpointsMu.Unlock()
+	m.endpoints = mergeEndpoints(resolved, m.endpoints)
+}
+
+// mergeEndpoints returns resolved followed by the entries of prior not already present, capped at
+// maxPrimaryEndpoints. Freshly resolved addresses come first, so the race keeps trying them before the carried-over
+// last-known-good ones; a poisoned answer merely adds a candidate the freeze rule and the race route around.
+func mergeEndpoints(resolved, prior []netip.AddrPort) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, maxPrimaryEndpoints)
+	seen := map[netip.AddrPort]bool{}
+	for _, list := range [][]netip.AddrPort{resolved, prior} {
+		for _, ap := range list {
+			if len(out) == maxPrimaryEndpoints {
+				return out
+			}
+			if !seen[ap] {
+				seen[ap] = true
+				out = append(out, ap)
+			}
+		}
+	}
+	return out
+}
+
 func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
 	if resolve {
-		if endpoints, err := resolveEndpoints(ctx, m.endpointSpec); err == nil && len(endpoints) > 0 {
-			m.endpointsMu.Lock()
-			m.endpoints = endpoints
-			m.endpointsMu.Unlock()
-		}
+		m.resolveAndMerge(ctx)
 	}
 	m.endpointsMu.Lock()
 	candidates := make([]netip.AddrPort, 0, len(m.endpoints))

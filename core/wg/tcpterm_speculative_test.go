@@ -177,8 +177,13 @@ func TestSpeculativeFirstFlight(t *testing.T) {
 	if granted := tunnel.RelayGranted(); !granted.Has(cuventransport.NegTrm) || !granted.Has(cuventransport.NegSpc) {
 		t.Fatalf("relay granted %v, want trm and spc", granted)
 	}
-	if tunnel.mgr.trm.spec.Load() != nil || tunnel.mgr.trm.speculating() != nil {
-		t.Fatal("speculation outlived the first carrier's install")
+	// The opening installs the carrier and then ends the speculation (tunnel.go: install, then endSpeculation, so
+	// that tcpTerm.granted serves from the moment speculation ends): the carrier is visible a moment before.
+	for deadline := time.Now().Add(2 * time.Second); tunnel.mgr.trm.spec.Load() != nil || tunnel.mgr.trm.speculating() != nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("speculation outlived the first carrier's install")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	specLine(t, first) // the speculative flow lives on, on what is now the carrier's connection
 	specEcho(t, ctx, device, echo)

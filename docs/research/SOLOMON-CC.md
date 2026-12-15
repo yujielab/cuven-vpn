@@ -131,3 +131,21 @@ Constraints any scope must meet:
 - no capsules were dropped, and the inner sender lost only 2–19 packets.
 
 No cheap cause was found. They still do not collapse: HY2 gets 0.36 Mbit/s on this cell.
+
+## The queue cap token (R20, not built in)
+
+`qcap` (target m/12) and `qcap=N` put the controller under core/internal/cc/qcap. It is NOT in the built-in
+setting. Evidence:
+
+- Measured (fieldlab, bloated upload, n=10, 12/8, qcap at m/8 over shipped losstol, no drain): working latency
+  p50 92.1 ms [91.7, 92.5] and p95 105.5 ms against 标准 123.6 / 155.9 and TUIC 111.7 / 141.8; goodput 18.51 vs
+  18.50 Mbit/s. Data: core/internal/fieldlab/results/rivals/bloat-working-latency/.
+- Simulated (romecc TestSolSimMatrixCells, n=5, 12/15) on top of the built-in drain+confirm: no change on loss3,
+  loss10, bloated and policed (queue 0.8 ms either way on bloated); with 5 ms ACK bursts the queue is 13.5 ms
+  (qcap) and 14.9 ms (qcap=8) against 9.1 ms without, goodput 0.9963 against 0.9997. Without drain, qcap=8 gives
+  17.6 ms against BBRv1's 82.3 ms there.
+
+So the cap helps where drain is absent and adds nothing over drain+confirm in the simulator. The final lab run can
+compare `…+qcap` with the built-in row (`CUVEN_R18_SOLCC` on the client, `-solomon-cc` on the relay) before any
+default changes.
+

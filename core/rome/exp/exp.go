@@ -60,7 +60,19 @@ var builtin = map[string]string{
 	"readahead-relay":  "",
 	"inline-relay":     "",
 	"sendinline-relay": "",
-	"rwin":             "6144",
+	"bulkread-relay":   "",
+	// The relay process's GC target (rome-cpu2): GOGC 50, process-wide; Cuven Solomon's relay cost was measured
+	// with it and is unchanged (rome-builtin.md).
+	"gc-relay": "50",
+	"rwin":     "6144",
+	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
+	// its packets settle on one datagram each (internal/pmtufit; relay and client).
+	"fit": "",
+	// Flow scheduling on carrier Q, both ends (core/rome/sched): a flow's first bytes leave ahead of bulk, with a
+	// credit that keeps the bulk class's share. Inside the encryption: packets, sizes and pacing are unchanged.
+	// An exception to this table's criterion: built in on the owner's R20 order with in-process emulation as its
+	// only evidence (rometest TestRomeSchedShortFlowAheadOfBulk); no paired lab row exists yet.
+	"sched": "",
 }
 
 var current atomic.Pointer[map[string]string]

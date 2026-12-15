@@ -27,10 +27,13 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"browser-opening": &browserOpening, // the browser-template opening (browser_opening.go)
 	"browser-flight":  &browserFlight,  // the browser flight; the relay's half is -browser-answer
 	"speculative":     &tcpTermSpeculative,
-	"stall-tcp-leg":   &stallTCPLeg, // 封锁快速切换 (outage_recover.go)
+	"early-window":    &tcpTermEarlyWindow, // TCP-TERM's stream window raised with the CONNECT request (tcpterm.go)
+	"stall-tcp-leg":   &stallTCPLeg,        // 封锁快速切换 (outage_recover.go)
 	"fast-stall":      &fastStall,
 	"term-watch":      &termWatch,
-	"gap-hold":        &gapHoldOn, // the first data packet after a new carrier (gap_hold.go)
+	"throttle-arm":    &throttleStreamArm, // TCP-TERM streams arm throttle rule R1's windows (throttle_fast.go)
+	"throttle-fast":   &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
+	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
 	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }

@@ -23,6 +23,8 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
 // RomeOptions configures the Cuven Rome server of an HTTPS relay (docs/protocol/ROME-v1.md, DESIGN20). Rome shares
@@ -328,6 +330,9 @@ type romeConn struct {
 	value   string // The verified authorization value; "" until one verifies.
 	session *romeSession
 	resumed bool // The session came from a ticket's earlier connection (rome-resumed).
+	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched, carrier Q); nil with
+	// the switch off and on carrier T.
+	budget *sched.Budget
 }
 
 // close ends the connection: an authorized connection is exempt from eviction, so it must not outlive its session.
@@ -349,6 +354,9 @@ func romeConnOfSlot(slot *https3Slot, conn *quic.Conn) *romeConn {
 		return rc
 	}
 	rc := &romeConn{carrier: romeQ, slot: slot, quic: conn}
+	if exp.On(sched.Switch) {
+		rc.budget = sched.NewBudget()
+	}
 	if slot.rome.CompareAndSwap(nil, rc) {
 		return rc
 	}

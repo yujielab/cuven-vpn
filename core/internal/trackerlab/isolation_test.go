@@ -15,7 +15,7 @@ func TestLabNeverLinked(t *testing.T) {
 		t.Skip("go is not on PATH")
 	}
 	// What ships: the gomobile bindings (app and extension) and the relay server.
-	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules", "./cmd/cuven-wg-relay"}
+	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilemodules", "./cmd/cuven-wg-relay"}
 	// The host build and the real one (gomobile bind -target=ios: GOOS=ios, cgo on), with and without the tag.
 	type build struct{ tags, goos string }
 	for _, b := range []build{{"", ""}, {"trackerlab", ""}, {"", "ios"}, {"trackerlab", "ios"}} {

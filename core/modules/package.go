@@ -153,6 +153,9 @@ func (p *Package) check() error {
 	if m.Bounds < 1 || m.Bounds > def.maxBounds() {
 		return ErrIncompatible
 	}
+	if m.Bounds < def.minBounds {
+		return ErrFormat.withf("%s 需要边界版本 %d", def.title, def.minBounds)
+	}
 	if m.Bounds < 2 && len(m.Proofs) > 0 {
 		return ErrFormat.with("模块包说明无效")
 	}
@@ -166,6 +169,9 @@ func (p *Package) check() error {
 	for i, f := range p.Files {
 		if !fileNamePattern.MatchString(f.Name) || (i > 0 && p.Files[i-1].Name == f.Name) {
 			return ErrFormat.with("模块包文件不符")
+		}
+		if slices.Contains(def.reserved, f.Name) {
+			return ErrFormat.withf("%s 是保留的文件名，尚未启用", f.Name)
 		}
 		switch {
 		case slices.Contains(def.required(m.Bounds), f.Name):
@@ -182,7 +188,11 @@ func (p *Package) check() error {
 	if required != len(def.required(m.Bounds)) {
 		return ErrFormat.with("模块包文件不符")
 	}
-	if limit := def.capBytes(); limit > 0 && inflated > limit {
+	if def.heads != nil {
+		if err := checkHeadCaps(def, p); err != nil {
+			return err
+		}
+	} else if limit := def.capBytes(); limit > 0 && inflated > limit {
 		return ErrTooLarge.withf("扩展中最多 %d KiB", limit>>10)
 	}
 	if err := checkProofs(def, p); err != nil {
@@ -233,12 +243,13 @@ func checkProofs(def *definition, p *Package) error {
 }
 
 // rerunProofs re-runs the cheap proof checks of an authenticated package (its hash matched a signed index entry, or
-// the CLI packs it): each must give the result the package states.
-func rerunProofs(def *definition, p *Package) error {
+// the CLI packs it): each must give the result the package states. In the extension (extension true) the proofs of
+// files the extension never decodes are not re-run; their digests were checked with the package.
+func rerunProofs(def *definition, p *Package, extension bool) error {
 	files := p.payload()
 	for _, proof := range p.Manifest.Proofs {
 		rule, _ := def.proofRule(proof.File, proof.Claim)
-		if rule.check == nil {
+		if rule.check == nil || extension && !def.fileInExtension(proof.File) {
 			continue
 		}
 		if result, err := rule.check(files[proof.File]); err != nil || result != proof.Result {
@@ -371,7 +382,7 @@ func ValidatePackage(p *Package) error {
 		return err
 	}
 	def := definitions[p.Manifest.ID]
-	if err := rerunProofs(def, p); err != nil {
+	if err := rerunProofs(def, p, false); err != nil {
 		return err
 	}
 	payload, err := def.load(p.payload())

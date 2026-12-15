@@ -12,6 +12,15 @@
 //	exemption-guard  例外网络防护名单    ruleset  ipecho, pathtenants, resolvers, special, stun,  app and extension
 //	                                             tenants, wildcardip .txt (core/exempt/names)
 //	throttle         限速检测参数        params   params.json (core/wg ThrottleParams)            extension
+//	sulfur           Cuven Sulfur        model    names-* (domain-risk's files) and throttle-*      both (per head)
+//	                                             (throttle's files); see kind_sulfur.go
+//
+// Cuven Sulfur packs the domain-risk and throttle payloads as heads of one module: one package, one version, one
+// update. Each head keeps its own files, site, cap, bounds and cases (a window case runs on the throttle head, a bare
+// domain on the names head, in the app only). Its built-in v1 has no payload: it names the legacy versions in use,
+// which keep working exactly as before. While a Sulfur version above 1 is active its heads supersede domain-risk and
+// throttle (ListEntry.SupersededBy); a rollback or a fallback re-applies them. The extension checks the whole
+// package's signature and hash but decodes only the throttle head.
 //
 // The embedded payloads are each module's built-in version (version 1 for all four today) and stay compiled in; with
 // no module active, behaviour is exactly as before. The published index lists the same bytes as version 1, so a check reports that

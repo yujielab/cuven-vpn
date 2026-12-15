@@ -21,5 +21,7 @@ func LabSwitches() map[string]string {
 		"wg.stall-tcp-leg":            strconv.FormatBool(stallTCPLeg.Load()),
 		"wg.fast-stall":               strconv.FormatBool(fastStall.Load()),
 		"wg.term-watch":               strconv.FormatBool(termWatch.Load()),
+		"wg.throttle-arm":             strconv.FormatBool(throttleStreamArm.Load()),
+		"wg.throttle-fast":            strconv.FormatBool(throttleFast.Load()),
 	}
 }

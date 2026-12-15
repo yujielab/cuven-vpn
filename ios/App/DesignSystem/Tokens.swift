@@ -59,10 +59,10 @@ enum CuvenColor {
     static let dataPadding = dynamic(0x5B63D3, 0x8A92F0, 0x4A52C0, 0xA3AAF7)
     static let dataCover = dynamic(0xB5740F, 0xC28A2A, 0x94600B, 0xD9A445)
     static let dataOverhead = dynamic(0xC2497A, 0xE0759F, 0xA63A66, 0xEE92B6)
-    /// Throughput chart: 下载 and 上传 in the speed test's orange and purple, so each direction keeps
-    /// one colour across the app (VISUAL11 §1.5; teal stays in the traffic-composition data only).
-    static var dataDownload: Color { speedDownload }
-    static var dataUpload: Color { speedUpload }
+    /// Throughput chart: 下载 in orange, 上传 in purple, so each direction keeps one colour across the app
+    /// (teal stays in the traffic-composition data only).
+    static let dataDownload = dynamic(0xD9731F, 0xF0974A, 0xA85A12, 0xFFB26B)
+    static let dataUpload = dynamic(0x8A2FC0, 0xB884F0, 0x6E1FA0, 0xCDA6F7)
 
     /// A color with light, dark, light-HC and dark-HC variants given as 0xRRGGBB.
     static func dynamic(_ light: UInt32, _ dark: UInt32, _ lightHC: UInt32, _ darkHC: UInt32) -> Color {

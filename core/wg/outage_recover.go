@@ -171,10 +171,17 @@ func EnableTermWatch(on bool) { termWatch.Store(on) }
 
 // noteTermSend is called when a TCP-TERM connection sends towards the relay.
 func (m *carrierManager) noteTermSend() {
-	if m != nil && termWatch.Load() {
+	// A manager without a watchdog (one that was never started: the speculative tests' bare manager) has no stall
+	// to arm. Since term-watch became a built-in default this path runs there too, and dereferenced nil.
+	if m != nil && m.watchdog != nil && termWatch.Load() {
 		m.watchdog.NoteSend()
 	}
 }
+
+// EnableOrderedRetransmit makes this process's QUIC connections retransmit a stream's lost data lowest offset first
+// (quic-go patch 48, cuven_retransmit.go; default off): the client's side of the relay's -ordered-retransmit, for a
+// TCP-TERM upload across a path migration.
+func EnableOrderedRetransmit(on bool) { quic.SetOrderedStreamRetransmission(on) }
 
 // pathProber is a carrier that can send one probe on a path event (the HTTPS/3 carrier, quic-go patch 58).
 type pathProber interface{ probeNow() }

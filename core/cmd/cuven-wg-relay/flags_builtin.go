@@ -28,7 +28,7 @@ func init() {
 		name: "solomon-cc",
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			v := fs.String("solomon-cc", solomonCCBuiltin, "Solomon's downlink controller setting (drain, drainmax=K, confirm, "+
-				"ltmax=N, ltpolice, ltfast, '+'-separated), or off for shipped BBRv1 and losstol")
+				"ltmax=N, ltpolice, ltfast, qcap[=N], '+'-separated), or off for shipped BBRv1 and losstol")
 			down := fs.Bool("down-losstol", true, "give a TCP-TERM session's bb1 grant the loss-tolerant downlink "+
 				"controller (-trm-cc losstol) instead of plain BBRv1")
 			return func(_ *cuventransport.Negotiation, _ bool) error {
