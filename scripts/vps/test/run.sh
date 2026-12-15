@@ -1033,6 +1033,8 @@ test_tcp_term_default() {
     expect_grep '^tcp_termination=1$' "$settings"
     # UDP-TERM and its loss repair come with the TCP-TERM default (built into 标准, SGT 12/9).
     expect_grep '^ExecStart=.* -tcp-termination -udp-termination -udp-termination-fec( |$)' "$unit"
+    # Ordered retransmission goes with TCP termination (built in, R21).
+    expect_grep '^ExecStart=.* -udp-termination-fec -ordered-retransmit( |$)' "$unit"
     expect_grep '^udp_termination=1$' "$settings"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
