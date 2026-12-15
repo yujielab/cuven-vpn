@@ -64,7 +64,9 @@ func TestLoadDecoySiteVersionByte(t *testing.T) {
 		t.Error("legacy seed file was rewritten")
 	}
 	info, _ = os.Stat(legacyPath)
-	wantV1, err := cuventransport.GenerateDecoySite(append([]byte{1}, legacy...), info.ModTime())
+	// G1-6: loadDecoySite passes a legacy 32-byte seed to GenerateDecoySite as-is (no prepended version byte), and
+	// GenerateDecoySite keys v1 on the whole seed, exactly as before R21.
+	wantV1, err := cuventransport.GenerateDecoySite(legacy, info.ModTime())
 	if err != nil {
 		t.Fatal(err)
 	}
