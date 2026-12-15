@@ -552,6 +552,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegFEC) {
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		session.fec.SetCoverMessages(true) // P6 (fec_cover.go)
+		if granted.bits.Has(NegRCG) {
+			session.fec.SetRepairGate(h3.gateState.Paused) // no repair for what rides the stream (gated_carriage.go)
+		}
 		defer session.fec.Close()
 	}
 	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
@@ -572,8 +575,13 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
 	var dup *relayDup
-	if _, h3 := conn.(*h3EnvelopeConn); h3 && granted.bits.Has(NegDup) {
-		dup = newRelayDup(func(message []byte) error { return session.send(Data, message) })
+	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegDup) {
+		dup = newRelayDup(func(message []byte) error {
+			if h3.gateState.On() {
+				return errDupGated // rcg: the stream delivers the original, a copy would be spent bytes
+			}
+			return session.send(Data, message)
+		})
 		dup.counter = h.dupCopies
 		defer dup.stop()
 	}

@@ -232,6 +232,8 @@ type https3Carrier struct {
 	// gated: rcg was asked and granted (gated.go): the writer sends data envelopes on the request stream while the
 	// upload is lossy and backlogged. No controller follows from it.
 	gated bool
+	// gateState is the writer's lane now, for the carrier's loss repair and flow-start copies.
+	gateState cuventransport.GatedState
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -946,6 +948,7 @@ func (s *https3Carrier) writeLoop() {
 				gate.Note(len(envelope))
 			}
 			gatedNow = gate.Reliable(time.Now(), gateStats)
+			s.gateState.Set(gatedNow, gate.Loss())
 		}
 		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
 		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {

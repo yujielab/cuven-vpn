@@ -1586,6 +1586,8 @@ type h3EnvelopeConn struct {
 	// gated: the session was granted rcg (gated_carriage.go): data envelopes ride the stream while the download is
 	// lossy and backlogged.
 	gated atomic.Bool
+	// gateState is the writer's lane now, for the session's loss repair and flow-start copies (GatedState).
+	gateState GatedState
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
 	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
@@ -1729,6 +1731,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 				gate.Note(len(envelope))
 			}
 			gatedNow = gate.Reliable(time.Now(), gateStats)
+			c.gateState.Set(gatedNow, gate.Loss())
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
