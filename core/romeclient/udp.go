@@ -182,10 +182,20 @@ func (u *udpSocket) popBackLocked() {
 	u.backAt++
 	u.backN -= n
 	u.m.backlog.Add(-int64(n))
-	if u.backAt == len(u.back) {
+	switch {
+	case u.backAt == len(u.back):
 		u.back, u.backAt = u.back[:0], 0
 		if cap(u.back) > 4*udpQueue {
 			u.back = nil // a burst's backing array is not kept
+		}
+	case u.backAt > udpQueue && 2*u.backAt >= len(u.back):
+		// The taken prefix is at least half the slice: move the backlog down, so that a backlog that never
+		// quite empties keeps a slice of its own size instead of one that grows with every payload ever queued.
+		n := copy(u.back, u.back[u.backAt:])
+		clear(u.back[n:])
+		u.back, u.backAt = u.back[:n], 0
+		if cap(u.back) > 4*udpQueue && cap(u.back) > 4*n {
+			u.back = append([]udpPayload(nil), u.back...) // and give a burst's array back
 		}
 	}
 }
