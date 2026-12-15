@@ -10,12 +10,13 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// Offer reliable download (NEG rc) on HTTPS/3. The installer inherits this default with -https3.
+// Offer reliable download (NEG rc, 高安全) and gated reliable carriage (NEG rcg, 智能: gated_carriage.go) on HTTPS/3.
+// The installer inherits this default with -https3.
 // Preserve the explicit "on" and "all" modes for lab runs with ordered repair (NEG ord, still experimental).
 func init() {
 	registerRelayExtension(relayExtension{
 		name: "reliable",
-		bits: []cuventransport.NegBit{cuventransport.NegRC, cuventransport.NegOrd},
+		bits: []cuventransport.NegBit{cuventransport.NegRC, cuventransport.NegOrd, cuventransport.NegRCG},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			mode := fs.String("reliable-carriage", "auto",
 				"auto (with -https3, offer reliable download on the request stream under BBRv1 to clients asking for rc), "+
@@ -34,13 +35,13 @@ func init() {
 				case "off", "":
 				case "auto":
 					if https {
-						n.Offer = n.Offer.With(cuventransport.NegRC)
+						n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegRCG)
 					}
 				case "on", "all":
 					if !https {
 						return errors.New("-reliable-carriage requires -https3")
 					}
-					n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegOrd)
+					n.Offer = n.Offer.With(cuventransport.NegRC).With(cuventransport.NegOrd).With(cuventransport.NegRCG)
 				default:
 					return fmt.Errorf("-reliable-carriage: %q is not auto, off, on or all", *mode)
 				}

@@ -296,10 +296,11 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// granted rc sends nothing as a DATAGRAM, so loss repair, split envelopes and flow-start copies have no
 		// work: they are withdrawn rather than run over a reliable stream.
 		if !quic {
-			granted.bits &^= NegSetOf(NegRC, NegOrd)
+			granted.bits &^= NegSetOf(NegRC, NegOrd, NegRCG)
 		}
 		if granted.bits.Has(NegRC) {
-			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd)
+			// rcg (gated_carriage.go) is the other way to use the stream and keeps fec, dup and spl: never both.
+			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd, NegRCG)
 		}
 		// R18 ordered loss repair (fec_order.go) is a way to run fec: never without it.
 		if !granted.bits.Has(NegFEC) {
