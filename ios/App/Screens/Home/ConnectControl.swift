@@ -88,7 +88,16 @@ struct HeroConnectModel: Equatable {
         let settling = working || vpn.status == .disconnecting
         return HeroConnectModel(action: .connect, title: vpn.canSave ? "保存并连接" : "连接",
                                 glyph: settling ? .progress(nil) : .idle, style: .prominent,
-                                enabled: enabled, footnote: enabled ? nil : vpn.startBlockReason)
+                                enabled: enabled,
+                                footnote: enabled ? firstSaveNote(vpn) : vpn.startBlockReason)
+    }
+
+    /// Before the first save iOS asks to add the VPN; say so, so the prompt is expected.
+    static let firstSaveText = "iOS 会请你允许添加 VPN，点「允许」即可。"
+
+    @MainActor
+    private static func firstSaveNote(_ vpn: VPNController) -> String? {
+        vpn.configuredProfile == nil ? firstSaveText : nil
     }
 
     /// The saved configuration connects on demand, so a manual disconnect pauses it.

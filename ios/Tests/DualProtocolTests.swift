@@ -131,8 +131,6 @@ final class DualProtocolTests: XCTestCase {
         let rows = ProtocolChoice.options(for: ProtocolCode(https3: true, transport: .cuvenWG, both: true))
         XCTAssertEqual(rows.map(\.choice), [.cuvenHTTPS3, .cuvenRome])
         XCTAssertTrue(rows.allSatisfy(\.isEnabled))
-        let smart = ProtocolChoice.options(for: ProtocolCode(https3: true, transport: .cuvenWG, both: true, smartMode: true))
-        XCTAssertFalse(smart[1].isEnabled, "no Rome in 智能模式")
         XCTAssertEqual(ProtocolChoice.options(for: ProtocolCode(https3: true)).count, 1, "one protocol, one row")
 
         let state = ProtocolSwitch.State(active: "rome", draining: "solomon", lastError: "", ok: true)

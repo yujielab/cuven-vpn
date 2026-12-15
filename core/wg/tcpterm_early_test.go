@@ -116,3 +116,94 @@ func TestTCPTermOnFastResumedSession(t *testing.T) {
 		resumed.Close()
 	}
 }
+
+// The early stream window is built in (builtin.go "early-window"): on by default, and the lab's kill-switch turns
+// it off alone.
+func TestTCPTermEarlyWindowBuiltIn(t *testing.T) {
+	t.Cleanup(func() { applyBuiltins("") })
+	applyBuiltins("")
+	if !tcpTermEarlyWindow.Load() || !tcpTermSpeculative.Load() {
+		t.Fatal("the early stream window or the speculative first flight is off by default")
+	}
+	applyBuiltins("early-window")
+	if tcpTermEarlyWindow.Load() || !tcpTermSpeculative.Load() {
+		t.Fatal("CUVEN_LAB_OFF=early-window did not turn the early window alone off")
+	}
+}
+
+// What the early window buys, through tcpTerm.openTCP's own optimistic branch: with the switch on, a TCP-TERM
+// connection takes a response larger than the initial 64 KiB stream window before the device has read the relay's
+// 200; with the switch off (the opt-out) the relay is held to the initial window until the 200 has been read and
+// answered with the raise, one round trip later.
+func TestTCPTermEarlyWindowLetsFirstFlightPast64K(t *testing.T) {
+	const response = 400 << 10
+	// The destination sends the whole response at once and keeps the connection open.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Write(make([]byte, response)); time.Sleep(10 * time.Second); c.Close() }()
+		}
+	}()
+	env := itestStart(t, cuventransport.RelayConfig{
+		Negotiation: cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegTrm)},
+		EgressAllow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, cuventransport.HTTPS3Options{})
+	opts := fastResumeOptions(env, NewSessionCaches())
+	opts.client = cuventransport.ClientFeatures{Negotiates: true, Bits: cuventransport.NegSetOf(cuventransport.NegTrm)}
+	opts.trm = func() bool { return true }
+	carrier, _, _ := connectProbed(t, opts)
+	if !carrier.relayFeatures().Granted(cuventransport.NegTrm) {
+		t.Fatal("trm not granted")
+	}
+	select {
+	case <-carrier.conn.HandshakeComplete(): // tcpTerm.granted needs it
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handshake never completed")
+	}
+	// A tunnel's TCP-TERM state in 标准 with this carrier installed and no speculation: openTCP takes its
+	// ordinary optimistic branch on an authorized carrier.
+	cfg := env.cfg
+	cfg.TCPTermination, cfg.Mode = true, ModeStandard
+	mgr := &carrierManager{}
+	mgr.current.Store(&activeCarrier{conn: carrier})
+	term := newTCPTerm(cfg, mgr, newMemoryTUN(1280), env.relayKey, 1280)
+	optimistic, early := tcpTermOptimistic.Load(), tcpTermEarlyWindow.Load()
+	t.Cleanup(func() { SetTCPTermOptimistic(optimistic); SetTCPTermEarlyWindow(early) })
+	SetTCPTermOptimistic(true)
+	if term.speculating() != nil || term.granted() != carrier {
+		t.Fatal("the test's TCP-TERM state does not open on the installed carrier")
+	}
+	// received opens one connection through openTCP, never reads it, and returns the bytes the carrier's
+	// connection took in the next 700 ms.
+	received := func(on bool) uint64 {
+		SetTCPTermEarlyWindow(on)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		before := carrier.conn.ConnectionStats().BytesReceived
+		conn, err := term.openTCP(ctx, ln.Addr().String())
+		if err != nil {
+			t.Fatalf("openTCP (early window %v): %v", on, err)
+		}
+		defer conn.Close()
+		time.Sleep(700 * time.Millisecond)
+		return carrier.conn.ConnectionStats().BytesReceived - before
+	}
+	held := received(false)
+	if held > 200<<10 {
+		t.Fatalf("switch off: the connection took %d bytes before the 200 was read, want about the 64 KiB stream window", held)
+	}
+	if got := received(true); got < response {
+		t.Fatalf("switch on: the connection took %d bytes before the 200 was read, want the whole %d (off: %d)", got, response, held)
+	}
+	if again := received(false); again > 200<<10 {
+		t.Fatalf("switch off again: %d bytes before the 200 was read (the opt-out does not hold)", again)
+	}
+}

@@ -34,6 +34,10 @@ type cuvenProbeCeiling struct {
 	jitter, cur time.Duration
 	// Cuven: patch 46. split sends one probe per PTO and doubles every second PTO (cuven_probe_split.go).
 	split bool
+	// Cuven: patch 58. onHeard is the path's-return half alone (cuven_probe_heard.go): upstream's timer, untouched.
+	onHeard *atomic.Bool
+	// queued: a reactive probe (a packet heard, ProbeNow) is queued and not sent yet (patch 58).
+	queued bool
 }
 
 func (h *sentPacketHandler) SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool) {
@@ -105,13 +109,14 @@ func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
 // anything new has reset ptoCount by now.
 func (h *sentPacketHandler) cuvenHeardPacket(l protocol.EncryptionLevel) {
 	c := &h.cuvenProbe
-	if c.ceiling <= 0 && !c.split || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
+	if c.ceiling <= 0 && !c.split && !c.reactive() || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
 		h.appDataPackets.numOutstanding == 0 {
 		return
 	}
 	c.heard = true
 	if h.numProbesToSend == 0 {
 		h.numProbesToSend = 1
+		c.queued = true // patch 58: SentPacket leaves the PTO alarm alone for it
 	}
 	h.ptoMode = SendPTOAppData
 }

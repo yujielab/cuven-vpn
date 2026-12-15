@@ -66,7 +66,7 @@ const (
 func maxBody() int {
 	sum := 0
 	for _, def := range definitions {
-		sum += def.capBytes()
+		sum += def.transferBytes()
 	}
 	return min(sum, ExtensionTotalInflated) + maxContainerOverhead + prefixSlack
 }

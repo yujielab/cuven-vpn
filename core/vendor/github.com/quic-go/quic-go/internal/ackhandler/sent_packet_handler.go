@@ -375,7 +375,11 @@ func (h *sentPacketHandler) SentPacket(
 		return
 	}
 	if isAckEliciting {
-		pnSpace.lastAckElicitingPacketTime = t
+		// Cuven: patch 58. The reactive probe does not restart the PTO alarm: the next PTO stays where the last
+		// timer-driven send put it (cuven_probe_heard.go).
+		if !h.cuvenReactiveSent(encLevel) {
+			pnSpace.lastAckElicitingPacketTime = t
+		}
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
 		for _, f := range frames { // Cuven: patch 15
@@ -1163,6 +1167,10 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT && h.cuvenProbe.queued { // Cuven: patch 58: never beyond upstream's two
+		h.cuvenProbe.queued = false
+		h.numProbesToSend = 2
+	}
 	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 37: one probe at the ceiling
 		h.numProbesToSend--
 	}

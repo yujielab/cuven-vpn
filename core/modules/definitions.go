@@ -78,6 +78,33 @@ type definition struct {
 	run func(payload any, c Case) CaseResult
 	// apply makes payload the one the consumer package uses; nil restores the built-in.
 	apply func(payload any)
+	// loadSite, when set, replaces load where the site matters: in the tunnel extension (extension true) it decodes
+	// only the parts the extension uses (Cuven Sulfur's extension heads).
+	loadSite func(files map[string][]byte, extension bool) (any, error)
+	// minBounds is the lowest BoundsVersion the module accepts; 0 means 1.
+	minBounds int
+	// reserved are file names the module reserves and refuses until they ship.
+	reserved []string
+	// heads, when set, are the parts of a multi-head module (Cuven Sulfur): each has its own files, site and cap, and
+	// supersedes a legacy module while the module is active.
+	heads []head
+}
+
+// loadFor loads a payload for the extension (extension true) or the app.
+func (d *definition) loadFor(files map[string][]byte, extension bool) (any, error) {
+	if d.loadSite != nil {
+		return d.loadSite(files, extension)
+	}
+	return d.load(files)
+}
+
+// fileInExtension reports whether the extension decodes the payload file name: every file, except those of a head
+// that only the app uses.
+func (d *definition) fileInExtension(name string) bool {
+	if h, ok := headOf(d.heads, name); ok {
+		return h.inExtension()
+	}
+	return true
 }
 
 func (d *definition) hasFile(name string) bool {
@@ -107,6 +134,20 @@ func (d *definition) capBytes() int {
 		return 0
 	}
 	return slots[d.id].capKiB << 10
+}
+
+// transferBytes returns the most payload bytes a package of the module may carry to the tunnel extension: its cap,
+// or for a multi-head module every head's cap, since the extension must hash the whole package even though it
+// decodes only its own heads.
+func (d *definition) transferBytes() int {
+	if !d.extension || d.heads == nil {
+		return d.capBytes()
+	}
+	n := 0
+	for _, h := range d.heads {
+		n += h.capKiB << 10
+	}
+	return n
 }
 
 // proofRule is one proof a module requires of one payload file. check, when not nil, re-runs a cheap claim on the
@@ -139,6 +180,7 @@ type slot struct {
 // new module never edits definitions, moduleOrder or fixedComponents: its kind file calls register from init.
 var slots = map[string]slot{
 	Shaper:         {KindModel, SiteExtension, 10, 56},
+	Sulfur:         {KindModel, SiteBoth, 15, 32},
 	DomainRisk:     {KindModel, SiteApp, 20, 0},
 	ExemptionGuard: {KindRuleset, SiteBoth, 30, 64},
 	Throttle:       {KindParams, SiteExtension, 40, 32},

@@ -117,7 +117,7 @@ func TestShaperV2Activation(t *testing.T) {
 	if _, err := extension.ImportWithFloor(blob, 0); err != nil {
 		t.Fatal(err)
 	}
-	if entry := extension.List()[0]; entry.Status != StatusActive || entry.ActiveVersion != 2 {
+	if entry := listLegacy(extension)[0]; entry.Status != StatusActive || entry.ActiveVersion != 2 {
 		t.Fatalf("extension: %+v", entry)
 	}
 }

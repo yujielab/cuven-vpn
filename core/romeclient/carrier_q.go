@@ -20,6 +20,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
 // Carrier Q (ROME-v1 §4.1), lifted from cuven-rome-labclient's dialQ with the Solomon client's quic-go settings:
@@ -90,6 +91,8 @@ type qCarrier struct {
 	// with another group is closed instead, so verified never closes and Done does. HandshakeComplete returns it:
 	// nothing uses the connection's 1-RTT keys (the session's flows, its exporter) before it.
 	verified chan struct{}
+	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched); nil with sched off.
+	budget *sched.Budget
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -166,6 +169,9 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	}
 	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
 		verified: verified}
+	if exp.On(sched.Switch) {
+		q.budget = sched.NewBudget()
+	}
 	go func() {
 		<-conn.Context().Done()
 		_ = tr.Close()
@@ -265,6 +271,12 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 		str.SetDeferFrameHeaders(true)
 	}
 	s := &qStream{str: str, conn: q.conn, rsp: make(chan response, 1)}
+	// The request's headers are keyed as they go on the wire (lower case), not in net/http's canonical form.
+	if q.budget != nil && len(req.Header[rome.HeaderFlow]) > 0 {
+		// A TCP flow's uplink: interactive first (core/rome/sched). The session's stream keeps quic-go's default
+		// urgency, ahead of every flow.
+		s.pri = q.budget.NewFlow(str.SetPriority)
+	}
 	go func() {
 		rsp, err := str.ReadResponse()
 		s.rsp <- response{rsp, err}
@@ -284,11 +296,32 @@ type qStream struct {
 	rsp  chan response
 	once sync.Once
 	got  response
+	pri  *sched.Flow // nil: not scheduled
 }
 
-func (s *qStream) Read(b []byte) (int, error)  { return s.str.Read(b) }
-func (s *qStream) Write(b []byte) (int, error) { return s.str.Write(b) }
-func (s *qStream) CloseWrite() error           { return s.str.Close() }
+func (s *qStream) Read(b []byte) (int, error) { return s.str.Read(b) }
+
+// Write writes b to the stream. A scheduled flow's bytes are cut at the scheduling classes' bounds, each part
+// leaving with its class's urgency; the flow's write lock serializes the calls.
+func (s *qStream) Write(b []byte) (int, error) {
+	if s.pri == nil {
+		return s.str.Write(b)
+	}
+	total := 0
+	for len(b) > 0 {
+		n := s.pri.Chunk(len(b))
+		s.pri.Before(n)
+		m, err := s.str.Write(b[:n])
+		s.pri.Done()
+		total += m
+		if err != nil {
+			return total, err
+		}
+		b = b[n:]
+	}
+	return total, nil
+}
+func (s *qStream) CloseWrite() error { return s.str.Close() }
 
 func (s *qStream) Response(ctx context.Context) (*http.Response, error) {
 	s.once.Do(func() {

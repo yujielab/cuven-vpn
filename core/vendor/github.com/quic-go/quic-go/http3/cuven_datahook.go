@@ -82,6 +82,16 @@ func (s *Stream) WaitReadable() {
 	h.WaitReadable()
 }
 
+// WaitReadableQUIC is WaitReadable without the look at the read-ahead: it waits on the QUIC stream alone and reads
+// nothing a hook's TryRead writes, so a caller whose hook runs on another goroutine can call it outside the lock
+// that serializes its reads. The caller has found the read-ahead empty under that lock (Buffered); a hook that
+// leaves something in it afterwards returns false, which signals the stream's reader and ends this wait.
+func (s *Stream) WaitReadableQUIC() {
+	if h, ok := s.datagramStream.(hookStream); ok {
+		h.WaitReadable()
+	}
+}
+
 // Buffered reports whether the read-ahead holds bytes or an error that TryRead did not return: a frame header not
 // wholly arrived, another frame, or the stream's end. A Read takes them.
 func (s *Stream) Buffered() bool {

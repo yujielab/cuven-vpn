@@ -30,6 +30,15 @@ func SetTCPTermOptimistic(on bool) {
 	wg.SetTCPTermOptimistic(on)
 }
 
+// SetTCPTermEarlyWindow turns TCP 加速's early stream window on or off for connections opened afterwards
+// (wg/tcpterm.go): with the optimistic open, a connection's download window is raised with its CONNECT request
+// instead of after the relay's answer, so a response over 64 KiB does not wait one more round trip. On by default
+// (built in); only matters with TCP 加速 and the optimistic open on.
+func SetTCPTermEarlyWindow(on bool) {
+	quiet()
+	wg.SetTCPTermEarlyWindow(on)
+}
+
 // priorityWriter is a tunnel that takes packets whose whole flow rides the flow-start lane (wg.Tunnel).
 type priorityWriter interface {
 	WritePriorityPacket([]byte) error

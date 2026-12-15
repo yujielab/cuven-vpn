@@ -19,7 +19,7 @@ import (
 const module = "github.com/yujielab/cuven-vpn/core"
 
 // bound are the packages gomobile binds into the two frameworks (scripts/build-core.sh).
-var bound = []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules"}
+var bound = []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilemodules"}
 
 // iosTargets are the GOOS/GOARCH pairs of gomobile's -target=ios,iossimulator.
 var iosTargets = [][2]string{{"ios", "arm64"}, {"ios", "amd64"}}

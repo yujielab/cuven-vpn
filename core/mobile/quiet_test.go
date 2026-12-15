@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/internal/quiet/quiettest"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // TestQuietAtEveryEntry checks DESIGN13 H1 for CuvenCore: every exported entry begins with quiet(), and after each
@@ -12,10 +13,14 @@ import (
 func TestQuietAtEveryEntry(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	savedHint, savedNetwork, savedCost := lastHint.Load(), networkIdentity.Load(), pathCost.Load()
+	// The entries below set process-wide switches; the ones another test reads go back to what they were.
+	savedSpeculative, savedGranted := wg.SpeculativeFirstFlight(), relayGrantedSpeculative.Load()
 	t.Cleanup(func() {
 		lastHint.Store(savedHint)
 		pathCost.Store(savedCost)
 		networkIdentity.Store(savedNetwork)
+		wg.SetSpeculativeFirstFlight(savedSpeculative)
+		relayGrantedSpeculative.Store(savedGranted)
 	})
 	const bypassConfig = `{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`
 	newBypass := func() *Bypass {
@@ -75,6 +80,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetCarrierSwitch":            func() { SetCarrierSwitch(true, true) },
 		"SetFlowFairQueue":            func() { SetFlowFairQueue(true) },
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
+		"SetTCPTermEarlyWindow":       func() { SetTCPTermEarlyWindow(true) },
 		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
 		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
 		"SetSolomonMode":              func() { _ = SetSolomonMode("") },
