@@ -416,6 +416,9 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 // install makes a the current attachment and moves the flows to it. It reports false, and closes a, when the
 // session ended meanwhile (review G: a Close during an attach must not leak the new connection).
 func (s *Session) install(a *attachment) bool {
+	// A return try's attachment (recover.go) becomes the session's here: its tickets count from now, and what it
+	// was sent before is stored. Every other attachment took its epoch when it attached; promote leaves it alone.
+	s.promote(a)
 	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
 	if s.pre == a {
@@ -510,8 +513,7 @@ func (s *Session) run(a *attachment) {
 		}
 		if returned != nil {
 			if reason == reconnectReturnQ || reason == ReconnectDeadPath { // T dies on the server's GOAWAY 3
-				s.promote(returned) // it is the session's now: its tickets count, T's no longer do
-				if !s.install(returned) {
+				if !s.install(returned) { // install promotes it: its tickets count, T's no longer do
 					a.kill()
 					return
 				}
