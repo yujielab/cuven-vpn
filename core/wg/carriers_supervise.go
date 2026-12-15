@@ -50,6 +50,8 @@ type supervisor struct {
 	suspectAt time.Time
 	// yields counts the stalls that yielded to a network change in a row (carriers_yield.go's bound).
 	yields yieldRun
+	// stallOwed: a stall yielded to a network change that has not been handled yet (carriers_yield.go stallResume).
+	stallOwed bool
 	// hibTimer is the next idle-hibernation check (carriers_hibernate.go, R18 prototype).
 	hibTimer *time.Timer
 }
@@ -252,6 +254,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		// one installed or validated since is kept, and this network change is handled as usual.
 		m.idle.wakePending.Store(false)
 		if m.staleAfterSleep() {
+			s.stallOwed = false // the carrier is replaced
 			m.redialAfterSleep(ctx, s)
 			return
 		}
@@ -264,8 +267,10 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		// carrier depends on). Nothing to move: no migration, no redial. A carrier the old addresses broke is still
 		// found by the stall watchdog.
 		m.pathDebounced.Add(1)
+		m.stallResume(s) // carriers_yield.go: a stall that yielded to this change is still to handle
 		return
 	}
+	s.stallOwed = false // the change moves or replaces the carrier: that answers the stall
 	if s.upgradedOn != hint.Key() {
 		m.endProbation(s)
 	}

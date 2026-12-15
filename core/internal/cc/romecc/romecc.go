@@ -94,6 +94,10 @@ func bbr(gain float64) congestion.Controller { return bbrWith(gain, Options{}) }
 type Options struct {
 	RTTConfirm bool // as cc-rttconfirm
 	Drain      bool // as cc-drain
+	// SolomonBook: the loss book's switch is Cuven Solomon's (losstol.SetLossBook: -solomon-lossbook, the
+	// client's "lossbook"), not Rome's cc-lossbook. For Solomon's sessions that run this controller
+	// (CUVEN_R18_TRMCC=rome): each protocol's opt-out reaches its own senders.
+	SolomonBook bool
 }
 
 func bbrWith(gain float64, o Options) congestion.Controller {
@@ -127,8 +131,19 @@ func NewLossTolerant(o Options) congestion.Controller {
 func lossTolerant() congestion.Controller { return lossTolerantWith(Options{}) }
 
 func lossTolerantWith(o Options) congestion.Controller {
+	noBook := !exp.On("cc-lossbook") // built in; cc-lossbook=off is the learning before R21
+	if o.SolomonBook {
+		noBook = losstol.DefaultConfig().NoLossBook
+	}
 	if exp.On("cc-lt-plain") {
-		return losstol.NewQUIC()
+		// Solomon's controller for a Rome session: its configuration, but Rome's loss-book switch (NewQUIC would
+		// read Solomon's).
+		cfg := losstol.Default
+		cfg.NoLossBook = noBook
+		if cfg.OwnCore {
+			return losstol.New(cfg)
+		}
+		return losstol.NewBBR1(cfg)
 	}
 	cfg := losstol.Config{
 		Inner:         func() congestion.Controller { return bbrWith(probeRTTGain, o) },
@@ -138,7 +153,7 @@ func lossTolerantWith(o Options) congestion.Controller {
 		FastFloor:     true,
 		ProbeTest:     exp.On("cc-lt-ptest") || exp.On("cc-lt-police"),
 		PoliceHold:    exp.On("cc-lt-police"),
-		NoLossBook:    !exp.On("cc-lossbook"), // built in; cc-lossbook=off is the learning before R21
+		NoLossBook:    noBook,
 	}
 	if v, ok := exp.Value("cc-lt-probe"); ok {
 		if n, err := strconv.Atoi(v); err == nil && n >= 2 && n <= 1<<20 {

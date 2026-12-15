@@ -49,7 +49,7 @@ func romeTailRate(s losstol.FloorSample, now time.Time) float64 {
 	if s.Learned == 0 || s.Floor < romeTailClean || math.IsNaN(s.Floor) {
 		return 0
 	}
-	if !s.HoldEnd.IsZero() && now.Sub(s.HoldEnd) < romeFECHoldClear {
+	if s.HeldWithin(romeFECHoldClear, now) {
 		return 0
 	}
 	return min(romeTailFactor*s.Floor, romeTailMax)

@@ -36,14 +36,16 @@ func EnableStallYield(on bool) { stallYield.Store(on) }
 // StallYieldStats counts the yields, process-wide: First is network changes handled before a stall that was
 // reported at the same time, Cut stall handlings a network change ended, Bounded stalls handled to their end
 // because the bound was reached.
-type StallYieldStats struct{ First, Cut, Bounded uint64 }
+// Resumed counts the stalls taken up again because the network change they yielded to ended on the carrier's own
+// path.
+type StallYieldStats struct{ First, Cut, Bounded, Resumed uint64 }
 
-var stallYieldCounters struct{ first, cut, bounded atomic.Uint64 }
+var stallYieldCounters struct{ first, cut, bounded, resumed atomic.Uint64 }
 
 // ReadStallYieldStats returns the counters.
 func ReadStallYieldStats() StallYieldStats {
 	return StallYieldStats{First: stallYieldCounters.first.Load(), Cut: stallYieldCounters.cut.Load(),
-		Bounded: stallYieldCounters.bounded.Load()}
+		Bounded: stallYieldCounters.bounded.Load(), Resumed: stallYieldCounters.resumed.Load()}
 }
 
 // yieldRun is the supervisor's count of yields in a row (only its goroutine touches it).
@@ -90,6 +92,7 @@ func (m *carrierManager) stallYields(ctx context.Context, s *supervisor, ok bool
 	case <-m.netCh:
 		stallYieldCounters.first.Add(1)
 		s.yields.yielded(time.Now())
+		s.stallOwed = true
 		m.handleNetwork(ctx, s)
 		return true
 	default:
@@ -102,7 +105,7 @@ func (m *carrierManager) stallYields(ctx context.Context, s *supervisor, ok bool
 // called exactly once. A stall that was not cut ends the run of yields.
 func (m *carrierManager) stallScope(ctx context.Context, s *supervisor, ok bool) (scope context.Context, end func() bool) {
 	if !ok {
-		return ctx, func() bool { s.yields.n = 0; return false }
+		return ctx, func() bool { s.yields.n, s.stallOwed = 0, false; return false }
 	}
 	scope, cancel := context.WithCancel(ctx)
 	m.raceCancel.Store(&cancel)
@@ -113,9 +116,26 @@ func (m *carrierManager) stallScope(ctx context.Context, s *supervisor, ok bool)
 		if cut {
 			stallYieldCounters.cut.Add(1)
 			s.yields.yielded(time.Now())
+			s.stallOwed = true // the network change is handled next; see stallResume
 		} else {
 			s.yields.n = 0
+			s.stallOwed = false
 		}
 		return cut
 	}
+}
+
+// stallResume is called when a network change is found to need nothing of the carrier (handleNetwork's debounce:
+// the updates ended on the path the carrier already uses, such as Wi-Fi gone and the same Wi-Fi back, or a flap
+// through cellular). A stall that yielded to that change was about this very path and is still unhandled: it is
+// posted again, so the carrier is probed and replaced now instead of when the watchdog next fires (the R21
+// review's G0-1: 0.8 to 1.5 s to the first packet with the yield against 0.44 s without). The stall that comes
+// back is under the same bound as any other.
+func (m *carrierManager) stallResume(s *supervisor) {
+	if !s.stallOwed {
+		return
+	}
+	s.stallOwed = false
+	stallYieldCounters.resumed.Add(1)
+	post(m.stallCh)
 }
