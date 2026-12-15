@@ -718,7 +718,7 @@ func (s *FECSession) tickLocked() {
 	s.releaseLocked()
 	// Pending sources keep the 10 ms ticks only while a forced burst can still become due (credit grows only with
 	// new sources, which arm a tick themselves).
-	if active || s.judge.Pending() > 0 || s.ord.count > 0 || s.enc != nil && s.enc.Pending() > 0 && s.forceCredit >= 1 {
+	if active || s.judge.Pending() > 0 || s.ord.count > 0 || s.enc != nil && s.enc.Pending() > 0 && s.forceCredit >= 1 && !s.paused {
 		s.armLocked(now)
 	} else if s.held {
 		// Quiet with codec memory held: one tick at fecIdle frees it (and the limiter slot) without waiting for
