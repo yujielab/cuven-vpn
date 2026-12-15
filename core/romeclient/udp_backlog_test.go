@@ -165,3 +165,47 @@ func TestUDPBacklogConcurrent(t *testing.T) {
 		got++
 	}
 }
+
+// A backlog that never quite empties (the reader takes 9 of every 10 payloads) keeps a slice of the backlog's own
+// size: the slots of payloads already taken are reused, not kept ahead of an ever-growing slice.
+func TestUDPBacklogSliceBounded(t *testing.T) {
+	m := newUDPFlows(nil)
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, id := backlogSocket(t, m, a, "192.0.2.1:9")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// Fill the reader's 64 and some backlog first, so the backlog is in use throughout.
+	for i := range 200 {
+		m.datagram(a, id, seqPayload(i, 1200))
+	}
+	const total = 250_000
+	// At most the bound's worth of payloads can be queued, so the slice needs no more than a small multiple of it
+	// (the compaction lets the taken prefix reach the backlog's length before it moves down).
+	limit := 4 * (udpBacklogBytes/1200 + udpQueue)
+	maxCap, emptied := 0, false
+	for i := 200; i < total; i++ {
+		m.datagram(a, id, seqPayload(i, 1200))
+		if i%10 != 0 {
+			if _, _, err := u.Receive(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		u.qmu.Lock()
+		maxCap = max(maxCap, cap(u.back))
+		if i > 1000 && u.backAt == len(u.back) {
+			emptied = true
+		}
+		u.qmu.Unlock()
+		if maxCap > limit {
+			t.Fatalf("after %d payloads the backlog's slice holds %d slots, limit %d", i, maxCap, limit)
+		}
+	}
+	if emptied {
+		t.Fatal("the backlog emptied: the test must keep it in use")
+	}
+	if n := m.backlog.Load(); n > udpBacklogBytes {
+		t.Fatalf("backlog %d bytes, bound %d", n, udpBacklogBytes)
+	}
+	t.Logf("%d payloads through a backlog that never emptied: the slice's capacity peaked at %d slots (limit %d)", total, maxCap, limit)
+}
