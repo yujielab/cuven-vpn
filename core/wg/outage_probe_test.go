@@ -2,6 +2,7 @@ package wg
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 func (c *failoverCarrier) probeNow() { c.pathProbes.Add(1) }
 
 // TestPathEventProbes (R20): an OS path event that says a network is available asks the current carrier for one
-// probe (quic-go patch 48 decides whether one is due); an event without a network asks for none, and the lab's
+// probe (quic-go patch 58 decides whether one is due); an event without a network asks for none, and the lab's
 // kill-switch turns the request off.
 func TestPathEventProbes(t *testing.T) {
 	old := probeOnHeard.Load()
@@ -80,38 +81,56 @@ func TestProbeOnHeardBuiltIn(t *testing.T) {
 	}
 }
 
-// TestReactiveProbeBlackout (R20, quic-go patch 48): a download through a 6 s blackout on an 80 ms path. With the
-// reactive probe on both ends and the client told that the network is back (an OS path event), the download goes on
-// within a few round trips of the path's return; quic-go's backoff alone waits for whichever end's doubled timer
-// fires first (logged for comparison, not asserted: it depends on where in the backoff the blackout ends).
+// TestReactiveProbeBlackout (R20, quic-go patch 58): a download through a 5 s blackout on an 80 ms path, the device
+// reporting its network gone and back on the SAME interface (no migration, no redial: the carrier's own recovery is
+// what is measured). With the reactive probe on both ends the download goes on within a few round trips of the
+// path's return. The same run without it must NOT: it waits for whichever end's doubled timer fires first, and the
+// test asserts that too, so it fails if the path event alone (a migration, a redial) ever recovers the transfer.
 func TestReactiveProbeBlackout(t *testing.T) {
 	if testing.Short() {
-		t.Skip("two 6 s blackouts")
+		t.Skip("two 5 s blackouts")
 	}
 	was, old := testHTTPS3Options, probeOnHeard.Load()
-	t.Cleanup(func() { testHTTPS3Options, outageOnBack = was, nil; probeOnHeard.Store(old) })
-	const rtt, blackout = 80 * time.Millisecond, 6 * time.Second
-
-	probeOnHeard.Store(false)
-	testHTTPS3Options.ProbeOnHeard = false
-	base, baseWire := outageBlackout(t, rtt, blackout)
-
-	probeOnHeard.Store(true)
-	testHTTPS3Options.ProbeOnHeard = true
-	back := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
-	outageOnBack = func(client *Tunnel) { client.NetworkChanged(back) }
-	stall, wire := outageBlackout(t, rtt, blackout)
-
-	t.Logf("stall beyond the blackout: %.0f ms with the reactive probe and the path event, %.0f ms with quic-go's backoff", stall, base)
-	clientOnly := func(w string) string { // the relay's part is one line per download packet
-		if i := strings.Index(w, ", relay"); i > 0 {
-			return w[:i]
-		}
-		return w
+	t.Cleanup(func() { testHTTPS3Options, outageOnOpen, outageOnBack = was, nil, nil; probeOnHeard.Store(old) })
+	const rtt, blackout = 80 * time.Millisecond, 5 * time.Second
+	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
+	var migrations, reconnects int64
+	outageOnOpen = func(client *Tunnel) {
+		client.NetworkChanged(wifi) // the carrier's path is now this network: its return is not a change
+		time.Sleep(500 * time.Millisecond)
+		migrations, reconnects = client.mgr.migrations.Load(), client.mgr.reconnects.Load()
 	}
-	t.Logf("the client's packets into the blackout, reactive: %s", clientOnly(wire))
-	t.Logf("the client's packets into the blackout, upstream: %s", clientOnly(baseWire))
-	if stall > 500 {
-		t.Fatalf("stall beyond the blackout %.0f ms with the reactive probe, want at most 500", stall)
+	var moved atomic.Int64
+	outageOnBack = func(client *Tunnel) {
+		client.NetworkChanged(netpath.Hint{Available: false})
+		client.NetworkChanged(wifi)
+		go func() { // what the path event itself did to the carrier, read once the measurement is over
+			time.Sleep(3 * time.Second)
+			moved.Store(client.mgr.migrations.Load() - migrations + client.mgr.reconnects.Load() - reconnects)
+		}()
+	}
+	run := func(on bool) (float64, string) {
+		probeOnHeard.Store(on)
+		testHTTPS3Options.ProbeOnHeard = on
+		moved.Store(0)
+		stall, wire := outageBlackout(t, rtt, blackout)
+		if n := moved.Load(); n != 0 {
+			t.Fatalf("the path event moved the carrier (%d migrations or reconnects): the test must measure the probe alone", n)
+		}
+		if i := strings.Index(wire, ", relay"); i > 0 {
+			wire = wire[:i] // the relay's part is one entry per download packet
+		}
+		return stall, wire
+	}
+	without, withoutWire := run(false)
+	with, withWire := run(true)
+	t.Logf("stall beyond the blackout: %.0f ms with the reactive probe, %.0f ms without (same path events)", with, without)
+	t.Logf("the client's packets into the blackout, with: %s", withWire)
+	t.Logf("the client's packets into the blackout, without: %s", withoutWire)
+	if with > 500 {
+		t.Errorf("stall beyond the blackout %.0f ms with the reactive probe, want at most 500", with)
+	}
+	if without <= 500 {
+		t.Errorf("stall beyond the blackout %.0f ms WITHOUT the reactive probe: the test no longer shows what the patch does", without)
 	}
 }

@@ -4,7 +4,7 @@
 > bursts 5.5 vs 1.7) predates the harness fix 538edd6 and is INVALID: the inner QUIC bypassed the proxy. Canonical,
 > n=10: clean Solomon 14.45 vs HY2-bbr 16.90, Brutal 17.59; 10 % loss 10.36 vs 0.36. Real-time UDP, WireGuard and
 > Solomon rows stand. (2) The prototypes named here are superseded: this branch now carries improve-solomon 79cf13a6
-> plus R20's bounded drain (drainmax=2) and the reactive probe (quic-go patch 48); see docs/research/solomon-builtin.md.
+> plus R20's bounded drain (drainmax=2) and the reactive probe (quic-go patch 58); see docs/research/solomon-builtin.md.
 
 Branch `claude/r18-fable-throughput`, on dev 314acd61. Every prototype is OFF by default (lab switches read from the
 environment); no default changed. Raw data: `core/internal/fieldlab/results/r18-throughput/` (`quick-and-n10.txt`,

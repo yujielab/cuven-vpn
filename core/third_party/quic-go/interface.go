@@ -269,12 +269,13 @@ type Config struct {
 	// while PTOs run sends one probe at once (as with ProbeCeiling).
 	// ProbeCeiling, if set, wins. False is upstream.
 	ProbeSplit bool
-	// Cuven: patch 48. ProbeOnHeard sends one application-data probe at
+	// Cuven: patch 58. ProbeOnHeard sends one application-data probe at
 	// once when a 1-RTT packet is heard from the peer while PTOs run, and
-	// lets Conn.ProbeNow queue one on the application's word; the PTO
-	// timer, its backoff and its probes are upstream's, so a path that
-	// answers nothing sees no difference. Conn.SetProbeOnHeard changes it
-	// per connection. False is upstream.
+	// lets Conn.ProbeNow queue one on the application's word; at most
+	// one per PTO interval. The PTO timer is not restarted by it, so its
+	// expiries and their probes stay upstream's; without either event
+	// nothing differs. Conn.SetProbeOnHeard changes it per connection.
+	// False is upstream.
 	ProbeOnHeard bool
 	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
 	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is

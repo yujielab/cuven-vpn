@@ -161,7 +161,7 @@ type HTTPS3Options struct {
 	// one probe per PTO, never ahead of upstream's two per doubling PTO, the gaps between them probed. ProbeCeiling,
 	// if set, wins for the connections it arms.
 	ProbeSplit bool
-	// ProbeOnHeard (quic-go patch 48, outage_recover.go) arms the reactive probe on the connections that carry an
+	// ProbeOnHeard (quic-go patch 58, outage_recover.go) arms the reactive probe on the connections that carry an
 	// authorized Cuven Solomon session: the first 1-RTT packet heard from the client while PTOs run is answered
 	// with one probe at once. The PTO timer is quic-go's, so a silent client is probed exactly as before.
 	ProbeOnHeard bool
@@ -1393,7 +1393,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	raiseCarrierWindow(w)
 	solomonProbeDemand(conn, h.probeCeiling, true) // 断网快速恢复 (outage_recover.go); nothing without it
-	solomonProbeOnHeard(conn, h.probeOnHeard)      // the reactive probe (quic-go patch 48), this session's connection only
+	solomonProbeOnHeard(conn, h.probeOnHeard)      // the reactive probe (quic-go patch 58), this session's connection only
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.
