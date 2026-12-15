@@ -75,6 +75,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetCarrierSwitch":            func() { SetCarrierSwitch(true, true) },
 		"SetFlowFairQueue":            func() { SetFlowFairQueue(true) },
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
+		"SetTCPTermEarlyWindow":       func() { SetTCPTermEarlyWindow(true) },
 		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
 		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
 		"SetSolomonMode":              func() { _ = SetSolomonMode("") },

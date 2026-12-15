@@ -39,6 +39,15 @@ emulation, few runs). The single final run decides every cell.
 | 3 % loss upload (capped) | tie | at the limit in sim, queue 7 vs 79 ms | secondary: queue and wasted bytes |
 | Passive/active stealth | tie (AUC at ceiling) | every arm, rivals included, at the whole-trace ceiling (1.000) | browser-template opening and a Reality arm in final-tell.sh; if not ahead of Reality, disclosed as capped (secondary: active-probe resistance) |
 
+R20 (SGT 12/15, r18 latency's branch, unit tests only):
+
+- TCP 加速's early stream window is built in (wg builtin "early-window", `mobile.SetTCPTermEarlyWindow`): a response
+  over 64 KiB waits one round trip less. No lab figure of its own.
+- solcc takes `qcap` / `qcap=N` (the queue cap). Not built in: over drain+confirm the simulator shows no gain and a
+  slightly longer queue with ACK bursts (docs/research/SOLOMON-CC.md). The final run can compare the two rows.
+- The speculative first flight is built in at both ends, but the iOS app never calls
+  `MobileSetRelayGrantedSpeculative` or reads `Engine.RelayGrantedSpeculative`, so it never arms in the app.
+
 The usage rules and the single final lab run apply as for Rome.
 
 ## Copy bar (12/8, superseded above)
