@@ -131,18 +131,28 @@ func TestStandbyStandsDownOnPong(t *testing.T) {
 	}
 }
 
-// So are a flow's bytes.
-func TestStandbyStandsDownOnFlowBytes(t *testing.T) {
+// A flow's bytes reaching the device are not the server answering: they can have arrived before the outage and
+// waited in the stream's buffer for a slow reader. The standby does not stand down for them.
+func TestStandbyIgnoresBufferedFlowBytes(t *testing.T) {
 	r := newLifeRig(t)
-	go func() { _, _ = r.flow.downW.Write([]byte("downlink bytes of the flow")) }()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // a slow reader draining what the stream held
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(standbyTick):
+				_, _ = r.flow.downW.Write([]byte("bytes from before the outage"))
+			}
+		}
+	}()
 	time.Sleep(10 * standbyTick)
 	close(r.release)
-	if r.standbyRequest(700 * time.Millisecond) {
-		t.Fatal("the standby sent its session request after the old connection delivered flow bytes")
+	if !r.standbyRequest(5 * time.Second) {
+		t.Fatal("flow bytes without a capsule stood the standby down")
 	}
-	if !r.onFirst() {
-		t.Fatal("the session left the connection that answered")
-	}
+	waitFor(t, 5*time.Second, func() bool { return !r.onFirst() })
 }
 
 // ROME_PINGs are 0.5 to 1.5 s apart, 1 s on average, and the clock that schedules them keeps that average when it

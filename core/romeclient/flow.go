@@ -526,9 +526,6 @@ func (f *flow) Read(b []byte) (int, error) {
 		f.mu.Unlock()
 		n, err := str.Read(b)
 		if n > 0 {
-			if a != nil {
-				a.flowIn.Add(uint64(n))
-			}
 			f.mu.Lock()
 			stale := !f.readable || f.str != str
 			var due uint64
