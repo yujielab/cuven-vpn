@@ -106,6 +106,7 @@ var trmRomeController = func() congestion.Controller {
 	// cc's CUVEN_R18_SOLCC drain and confirm (internal/cc/solcc) are the same two switches: either names them.
 	sc := solcc.Current()
 	o.Drain, o.RTTConfirm = o.Drain || sc.Drain, o.RTTConfirm || sc.Confirm
+	o.SolomonBook = true // a Solomon session: -solomon-lossbook decides, not Rome's cc-lossbook
 	return romecc.NewLossTolerant(o)
 }
 
