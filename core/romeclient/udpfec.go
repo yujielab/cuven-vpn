@@ -146,7 +146,9 @@ func (m *udpFlows) startFECLocked(a Attachment) {
 	f.tx.Total = &m.fecSplit
 	f.gate.Total = &m.fecGateOns
 	f.gate.OnLoss = f.session.SeedLoss
-	f.gate.Floor = senderFloorOf(a)
+	if cuventransport.RomeFECFloorRule() { // built in; udpfec-floor=off keeps the packet rule
+		f.gate.Floor = senderFloorOf(a)
+	}
 	m.fec = f
 }
 

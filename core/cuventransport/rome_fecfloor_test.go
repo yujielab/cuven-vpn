@@ -6,6 +6,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/qcap"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // fakeFloor is a floor source a test steps round by round.
@@ -120,10 +121,26 @@ func TestRomeFECGateOtherSender(t *testing.T) {
 		t.Fatal("the packet rule did not turn on without a loss-tolerant sender")
 	}
 	f.ok = true // the default sender is back: its floor decides from here
+	// First off, by the floor rule alone (the review's G3-8: with the gate still on from the packet rule, "on at a
+	// floor of 1 %" below held whatever decided): a floor of 0 through the quiet spell, while packets go on being
+	// lost, which the packet rule would never turn off for.
+	g.quiet = 60 * time.Millisecond
+	f.round(0)
+	g.On()
+	time.Sleep(80 * time.Millisecond)
+	*lost += 50
+	f.round(0)
+	if g.On() {
+		t.Fatal("still on at a floor of 0 after the quiet spell: the packet rule is deciding beside a loss-tolerant sender")
+	}
+	ons := g.Ons.Load()
 	f.round(0.01)
+	if g.On() {
+		t.Fatal("on after one round at 1 %")
+	}
 	f.round(0.01)
-	if !g.On() {
-		t.Fatal("off at a floor of 1 %")
+	if !g.On() || g.Ons.Load() != ons+1 {
+		t.Fatalf("off after two rounds at a floor of 1 %% (turned on %d times)", g.Ons.Load()-ons)
 	}
 }
 
@@ -167,12 +184,76 @@ func TestRomeFECGateSenderNotLearning(t *testing.T) {
 	if !g.On() {
 		t.Fatal("off at a learned floor of 1 %")
 	}
-	// It stops learning (a standing queue) for longer than the stale bound: the packet rule again.
+	// Off again by the floor rule, so that what follows starts from an off gate (the review's G3-8).
+	g.quiet = 60 * time.Millisecond
+	f.round(0)
+	g.On()
+	time.Sleep(80 * time.Millisecond)
+	f.round(0)
+	if g.On() {
+		t.Fatal("still on at a floor of 0 after the quiet spell")
+	}
+	// It stops learning (a standing queue) for longer than the stale bound: the packet rule again, afresh.
 	for range romeFECFloorStale + 2 {
 		f.idle()
+	}
+	if g.On() { // the packet rule's first sample: its baseline
+		t.Fatal("on at the packet rule's first sample")
 	}
 	*lost += 50
 	if !g.On() {
 		t.Fatal("off with the packet rule back in force and packets being lost")
+	}
+}
+
+// TestRomeFECGateStaleSample (the R21 review's G3-6): a sender that has no more rounds (quic-go replaced it by
+// NewReno, or the connection idles) leaves its last sample standing. A sample older than romeFECFloorStaleAge is
+// not read: the packet rule decides, and the floor decides again when rounds come back.
+func TestRomeFECGateStaleSample(t *testing.T) {
+	f := &fakeFloor{ok: true}
+	g, lost := floorGate(f)
+	f.s.At = time.Now()
+	f.round(0)
+	g.On()
+	*lost = 50
+	if g.On() {
+		t.Fatal("on at a fresh floor of 0: the packet rule decided beside a learning sender")
+	}
+	f.s.At = time.Now().Add(-romeFECFloorStaleAge - time.Second) // the sender's last round was long ago
+	if g.On() {                                                  // the packet rule's first sample: its baseline
+		t.Fatal("on at the packet rule's first sample")
+	}
+	*lost += 50
+	if !g.On() {
+		t.Fatal("off at 50 lost packets with a stale floor of 0: a gone sender's floor was read as a clean path")
+	}
+}
+
+// TestRomeSenderReplaced (G3-6): the note knows its sender is gone once the connection's fallback count has grown.
+func TestRomeSenderReplaced(t *testing.T) {
+	n := &romeSender{fallbacks: 2}
+	if n.replaced(2) {
+		t.Fatal("replaced with no new fallback")
+	}
+	if !n.replaced(3) {
+		t.Fatal("a fallback since the note did not show")
+	}
+	n.gone.Store(true)
+	if !n.replaced(2) {
+		t.Fatal("a sender seen gone came back")
+	}
+}
+
+// TestRomeFECFloorSwitch (the R21 review's G3-2): the floor rule is built in and udpfec-floor=off keeps the packet
+// rule: a gate made then has no floor source.
+func TestRomeFECFloorSwitch(t *testing.T) {
+	t.Cleanup(func() { exp.Set("") })
+	exp.Set("")
+	if !exp.Builtin(RomeFECFloorSwitch) || !RomeFECFloorRule() {
+		t.Fatal("udpfec-floor is not built in")
+	}
+	exp.Set(RomeFECFloorSwitch + "=off")
+	if RomeFECFloorRule() {
+		t.Fatal("udpfec-floor=off left the floor rule on")
 	}
 }

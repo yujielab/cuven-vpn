@@ -122,7 +122,9 @@ func (c *romeControl) startFEC(conn *quic.Conn, room func() int) {
 			return st.PacketsSent, st.PacketsLost
 		})
 		c.fecGate.Total = &RomeFECGateOns
-		c.fecGate.Floor = func() (losstol.FloorSample, bool) { return RomeSenderFloor(conn) }
+		if RomeFECFloorRule() {
+			c.fecGate.Floor = func() (losstol.FloorSample, bool) { return RomeSenderFloor(conn) }
+		}
 		c.fecGate.OnLoss = c.fec.SeedLoss
 	}
 	c.fecTx.Total = &RomeFECSplit
@@ -354,13 +356,30 @@ const (
 	// STARTUP, where it never learns: its floor is 0 at any loss (rometest's udpfec emulation at 10 % loss had the
 	// relay send no repair at all under the floor rule alone).
 	romeFECFloorStale = 8
+	// romeFECFloorStaleAge bounds the same in time: a sample older than this is not read. A sender with traffic
+	// ends a round every round trip, so ten seconds without one is a sender that is gone or idle.
+	romeFECFloorStaleAge = 10 * time.Second
 )
 
-// learning reports whether the sender is learning its floor (g.mu held): it has learned at least once, and within
-// its last romeFECFloorStale rounds.
-func (g *RomeFECGate) learning(s losstol.FloorSample) bool {
+// RomeFECFloorSwitch is the built-in switch of the gate's floor rule in core/rome/exp ("udpfec-floor=off" keeps the
+// packet rule on both ends).
+const RomeFECFloorSwitch = "udpfec-floor"
+
+// RomeFECFloorRule reports whether a new gate reads its connection's loss-tolerant sender (the switch, read when
+// the gate is made).
+func RomeFECFloorRule() bool { return exp.On(RomeFECFloorSwitch) }
+
+// learning reports whether the sender is learning its floor (g.mu held): it has learned at least once, within
+// its last romeFECFloorStale rounds, and its latest sample is no older than romeFECFloorStaleAge. The rounds are
+// the noted sender's own, so a sender that stopped having rounds would look as fresh as at its last one for ever:
+// one that quic-go replaced by NewReno after a fault (RomeSenderFloor also sees that by the connection's
+// fallback count), or one on an idle connection. Its floor is then not read and the packet rule decides.
+func (g *RomeFECGate) learning(s losstol.FloorSample, now time.Time) bool {
 	if s.Learned != g.floorLearned {
 		g.floorLearned, g.floorLearnedAt = s.Learned, s.Rounds
+	}
+	if !s.At.IsZero() && now.Sub(s.At) > romeFECFloorStaleAge {
+		return false
 	}
 	return s.Learned > 0 && s.Rounds-g.floorLearnedAt <= romeFECFloorStale
 }
@@ -444,7 +463,7 @@ func (g *RomeFECGate) sample() (on bool, seed float64) {
 		return g.on, 0
 	}
 	if g.Floor != nil {
-		if s, ok := g.Floor(); ok && g.learning(s) {
+		if s, ok := g.Floor(); ok && g.learning(s, now) {
 			g.at, g.have, g.floorRule = now, true, true
 			return g.sampleFloor(s, now)
 		}
