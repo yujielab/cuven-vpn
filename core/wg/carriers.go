@@ -685,6 +685,13 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead(), copied)
 			}
 		}
+		if rcUnpadded.Load() && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() {
+			// R21 loss-8 (cuventransport/reliable_unpadded.go): on a backlogged reliable stream the packets are
+			// full whatever the envelope's padding, so it is sealed at its own size.
+			if b, ok := ac.conn.(interface{ streamBacklogged() bool }); ok && b.streamBacklogged() {
+				limit = len(payload) + ac.codec.Overhead()
+			}
+		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 		if err != nil {
 			return 0, 0, err
